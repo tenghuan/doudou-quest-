@@ -3,6 +3,8 @@ import type Database from 'better-sqlite3';
 import type { RealtimeEvent } from '@doudou/shared';
 import { createAuthRouter } from './auth/authRoutes';
 import { createPinAuth } from './auth/pinAuth';
+import { createTaskRouter, createTemplateRouter } from './tasks/taskRoutes';
+import { createTaskService } from './tasks/taskService';
 
 export interface AppDeps {
   db: Database.Database;
@@ -18,12 +20,15 @@ export function createApp(deps: AppDeps): Express {
 
   const now = deps.now ?? (() => new Date());
   const pinAuth = createPinAuth(deps.db, deps.defaultPin ?? '2026', now);
+  const taskService = createTaskService(deps.db, { now, onEvent: deps.onEvent });
 
   app.get('/api/health', (_req, res) => {
     res.status(200).json({ ok: true });
   });
 
   app.use('/api/auth', createAuthRouter(pinAuth));
+  app.use('/api/tasks', createTaskRouter(taskService, pinAuth));
+  app.use('/api/templates', createTemplateRouter(taskService, pinAuth));
 
   return app;
 }
