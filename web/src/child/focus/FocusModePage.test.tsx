@@ -223,15 +223,16 @@ describe('FocusModePage & useFocusGuard', () => {
     ).toBeInTheDocument();
     expect(mockReleaseWakeLock).toHaveBeenCalled();
 
+    // Initial mount (1) + re-acquired after 10s return (2) + re-acquired after 15s return (3) + resume (4)
     fireEvent.click(screen.getByRole('button', { name: '继续专注' }));
     await waitFor(() => {
       expect(resumeSpy).toHaveBeenCalledWith('task-desk');
-      expect(mockAcquireWakeLock).toHaveBeenCalledTimes(2);
+      expect(mockAcquireWakeLock).toHaveBeenCalledTimes(4);
     });
 
     unmount();
     await waitFor(() => {
-      expect(mockReleaseWakeLock).toHaveBeenCalledTimes(2);
+      expect(mockReleaseWakeLock).toHaveBeenCalledTimes(4);
     });
   });
 
@@ -548,6 +549,153 @@ describe('FocusModePage & useFocusGuard', () => {
     await waitFor(() => {
       expect(leaveSpy).toHaveBeenCalledWith('task-throttle', 25);
     });
+  });
+
+  it('desktop_companion: re-acquires Screen Wake Lock when returning visible within <=15s', async () => {
+    const task = makeTask({
+      id: 'task-wakelock',
+      focusMode: 'desktop_companion',
+      status: 'focusing',
+    });
+    vi.spyOn(api, 'getFocusStatus').mockResolvedValue(
+      makeFocusStatus({ task, elapsedSeconds: 30 }),
+    );
+    const leaveSpy = vi.spyOn(api, 'reportFocusLeave');
+
+    const { unmount } = renderFocusPage('task-wakelock');
+    await screen.findByText('数学同步练习');
+    await waitFor(() => {
+      expect(mockAcquireWakeLock).toHaveBeenCalledTimes(1);
+    });
+
+    // Simulate hiding for 10s (<=15s) and returning visible: wake lock must be re-acquired
+    act(() => {
+      setVisibilityState('hidden');
+      document.dispatchEvent(new Event('visibilitychange'));
+      vi.advanceTimersByTime(10_000);
+      setVisibilityState('visible');
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+
+    await waitFor(() => {
+      expect(mockAcquireWakeLock).toHaveBeenCalledTimes(2);
+    });
+    expect(leaveSpy).not.toHaveBeenCalled();
+
+    unmount();
+    await waitFor(() => {
+      expect(mockReleaseWakeLock).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  it('desktop_companion: retries a failed background reportFocusLeave once on returning visible', async () => {
+    const task = makeTask({
+      id: 'task-retry',
+      focusMode: 'desktop_companion',
+      status: 'focusing',
+    });
+    const pausedTask = {
+      ...task,
+      status: 'focus_paused' as const,
+      unbrokenFocus: false,
+    };
+    vi.spyOn(api, 'getFocusStatus').mockResolvedValue(
+      makeFocusStatus({ task, elapsedSeconds: 40 }),
+    );
+    const leaveSpy = vi
+      .spyOn(api, 'reportFocusLeave')
+      .mockRejectedValueOnce(new Error('network suspended'))
+      .mockResolvedValueOnce(
+        makeFocusStatus({
+          task: pausedTask,
+          session: makeSession({
+            taskId: 'task-retry',
+            pausedAt: '2026-12-25T16:31:22+08:00',
+            interruptedCount: 1,
+          }),
+          elapsedSeconds: 40,
+        }),
+      );
+
+    renderFocusPage('task-retry');
+    await screen.findByText('数学同步练习');
+    await waitFor(() => {
+      expect(mockAcquireWakeLock).toHaveBeenCalledTimes(1);
+    });
+
+    // Background 15s timer fires and fails while hidden
+    act(() => {
+      setVisibilityState('hidden');
+      document.dispatchEvent(new Event('visibilitychange'));
+      vi.advanceTimersByTime(16_000);
+    });
+    await waitFor(() => {
+      expect(leaveSpy).toHaveBeenCalledTimes(1);
+    });
+
+    // Returning visible retries once and invokes onInterrupted -> calm paused banner
+    act(() => {
+      vi.advanceTimersByTime(6_000);
+      setVisibilityState('visible');
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+
+    await waitFor(() => {
+      expect(leaveSpy).toHaveBeenCalledTimes(2);
+    });
+    expect(leaveSpy.mock.calls[1]?.[0]).toBe('task-retry');
+    expect(leaveSpy.mock.calls[1]?.[1]).toBeGreaterThanOrEqual(22);
+    expect(
+      await screen.findByText('刚刚离开了专注页，本轮零中断闪光豆已取消，但基础拼豆仍在'),
+    ).toBeInTheDocument();
+  });
+
+  it('desktop_companion: bounds failed background reportFocusLeave to at most one retry per episode', async () => {
+    const task = makeTask({
+      id: 'task-retry-cap',
+      focusMode: 'desktop_companion',
+      status: 'focusing',
+    });
+    vi.spyOn(api, 'getFocusStatus').mockResolvedValue(
+      makeFocusStatus({ task, elapsedSeconds: 40 }),
+    );
+    const leaveSpy = vi
+      .spyOn(api, 'reportFocusLeave')
+      .mockRejectedValue(new Error('offline'));
+
+    renderFocusPage('task-retry-cap');
+    await screen.findByText('数学同步练习');
+    await waitFor(() => {
+      expect(mockAcquireWakeLock).toHaveBeenCalledTimes(1);
+    });
+
+    act(() => {
+      setVisibilityState('hidden');
+      document.dispatchEvent(new Event('visibilitychange'));
+      vi.advanceTimersByTime(16_000);
+    });
+    await waitFor(() => {
+      expect(leaveSpy).toHaveBeenCalledTimes(1);
+    });
+
+    // First return triggers the single allowed retry
+    act(() => {
+      setVisibilityState('visible');
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await waitFor(() => {
+      expect(leaveSpy).toHaveBeenCalledTimes(2);
+    });
+
+    // Subsequent hide/return in the same failed episode must not trigger a retry storm
+    act(() => {
+      setVisibilityState('hidden');
+      document.dispatchEvent(new Event('visibilitychange'));
+      vi.advanceTimersByTime(5_000);
+      setVisibilityState('visible');
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    expect(leaveSpy).toHaveBeenCalledTimes(2);
   });
 
   it('pending start card calls startFocus; habit_checkin accepts note-only submit without photo', async () => {
