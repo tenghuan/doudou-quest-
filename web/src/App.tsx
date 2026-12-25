@@ -1,4 +1,4 @@
-import { BrowserRouter, Link, Navigate, Route, Routes, useParams } from 'react-router-dom';
+import { BrowserRouter, Link, Navigate, Route, Routes } from 'react-router-dom';
 import {
   CheckSquare,
   ClipboardCheck,
@@ -7,6 +7,7 @@ import {
   Timer,
 } from 'lucide-react';
 import { ChildLayout } from './child/ChildLayout';
+import { FocusModePage } from './child/focus/FocusModePage';
 import { TodayPlanPage } from './child/TodayPlanPage';
 
 function ChildPlaceholder({ title, description }: { title: string; description: string }) {
@@ -15,16 +16,6 @@ function ChildPlaceholder({ title, description }: { title: string; description: 
       <h2 className="text-lg font-semibold text-ink">{title}</h2>
       <p className="text-sm leading-relaxed text-ink-muted">{description}</p>
     </div>
-  );
-}
-
-function FocusPlaceholder() {
-  const { taskId } = useParams();
-  return (
-    <ChildPlaceholder
-      title="专注陪伴"
-      description={`任务 #${taskId ?? ''} 的专注与提交页面占位（将在任务 8 中接入）。`}
-    />
   );
 }
 
@@ -92,7 +83,7 @@ export function App() {
         <Route path="/" element={<Navigate to="/child" replace />} />
         <Route path="/child" element={<ChildLayout />}>
           <Route index element={<TodayPlanPage />} />
-          <Route path="focus/:taskId" element={<FocusPlaceholder />} />
+          <Route path="focus/:taskId" element={<FocusModePage />} />
           <Route
             path="beads"
             element={
