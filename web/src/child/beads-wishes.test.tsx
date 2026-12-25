@@ -563,4 +563,87 @@ describe('Perler-bead canvas and child wishlist UI', () => {
       expect(getWishesSpy.mock.calls.length).toBeGreaterThan(callsBefore);
     });
   });
+
+  it('keeps active blob preview URL alive across parent re-renders and revokes it on unmount', async () => {
+    const origCreate = Object.getOwnPropertyDescriptor(URL, 'createObjectURL');
+    const origRevoke = Object.getOwnPropertyDescriptor(URL, 'revokeObjectURL');
+    const createObjectURL = vi.fn(() => 'blob:mock-preview-1');
+    const revokeObjectURL = vi.fn();
+
+    Object.defineProperty(URL, 'createObjectURL', {
+      configurable: true,
+      writable: true,
+      value: createObjectURL,
+    });
+    Object.defineProperty(URL, 'revokeObjectURL', {
+      configurable: true,
+      writable: true,
+      value: revokeObjectURL,
+    });
+
+    try {
+      const getWishesSpy = vi.spyOn(api, 'getWishes').mockResolvedValue({
+        wishes: [makeWish()],
+        pinnedWish: null,
+        wishPoints: 20,
+      });
+      vi.spyOn(api, 'uploadImage').mockResolvedValue({
+        imageUrl: '/uploads/wish-preview.jpg',
+      });
+
+      renderWishesRoute();
+      await screen.findByText('奶油风贴纸套装');
+
+      fireEvent.click(screen.getByRole('button', { name: /\+\s*许个新心愿/ }));
+      const dialog = screen.getByRole('dialog', { name: '许个新心愿' });
+
+      const fileInput = within(dialog).getByLabelText(/参考图片/);
+      const file = new File(['img-bytes'], 'wish.png', { type: 'image/png' });
+      fireEvent.change(fileInput, { target: { files: [file] } });
+
+      const previewImg = await within(dialog).findByAltText('心愿参考图片预览');
+      expect(previewImg).toHaveAttribute('src', 'blob:mock-preview-1');
+      expect(createObjectURL).toHaveBeenCalledTimes(1);
+      expect(revokeObjectURL).not.toHaveBeenCalled();
+
+      // Trigger parent re-render via WS refreshTick (creates new inline onClose prop)
+      const callsBefore = getWishesSpy.mock.calls.length;
+      act(() => {
+        emitWsEvent({
+          type: 'wish_updated',
+          timestamp: '2026-12-25T18:20:00+08:00',
+          wishId: 'wish-1',
+        });
+      });
+      await waitFor(() => {
+        expect(getWishesSpy.mock.calls.length).toBeGreaterThan(callsBefore);
+      });
+
+      // Preview URL must still be alive while modal stays open
+      expect(revokeObjectURL).not.toHaveBeenCalled();
+      expect(within(dialog).getByAltText('心愿参考图片预览')).toHaveAttribute(
+        'src',
+        'blob:mock-preview-1',
+      );
+
+      // Unmount modal via Escape -> revokes blob URL exactly once
+      fireEvent.keyDown(window, { key: 'Escape' });
+      await waitFor(() => {
+        expect(screen.queryByRole('dialog', { name: '许个新心愿' })).not.toBeInTheDocument();
+      });
+      expect(revokeObjectURL).toHaveBeenCalledTimes(1);
+      expect(revokeObjectURL).toHaveBeenCalledWith('blob:mock-preview-1');
+    } finally {
+      if (origCreate) {
+        Object.defineProperty(URL, 'createObjectURL', origCreate);
+      } else {
+        delete (URL as { createObjectURL?: unknown }).createObjectURL;
+      }
+      if (origRevoke) {
+        Object.defineProperty(URL, 'revokeObjectURL', origRevoke);
+      } else {
+        delete (URL as { revokeObjectURL?: unknown }).revokeObjectURL;
+      }
+    }
+  });
 });

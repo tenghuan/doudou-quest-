@@ -34,6 +34,8 @@ export function CreateWishModal({ onClose, onCreated }: CreateWishModalProps) {
   const previewUrlRef = useRef<string | null>(null);
   const uploadSeqRef = useRef(0);
   const submittingRef = useRef(false);
+  const uploadingRef = useRef(false);
+  const onCloseRef = useRef(onClose);
 
   const revokePreview = () => {
     if (previewUrlRef.current && canCreateObjectUrl()) {
@@ -43,17 +45,27 @@ export function CreateWishModal({ onClose, onCreated }: CreateWishModalProps) {
   };
 
   useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
+
+  useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !submittingRef.current) {
-        onClose();
+      if (e.key === 'Escape' && !submittingRef.current && !uploadingRef.current) {
+        onCloseRef.current();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => {
       window.removeEventListener('keydown', onKeyDown);
+    };
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      uploadSeqRef.current += 1;
       revokePreview();
     };
-  }, [onClose]);
+  }, []);
 
   const handleFileChange = async (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
@@ -65,6 +77,7 @@ export function CreateWishModal({ onClose, onCreated }: CreateWishModalProps) {
     const seq = uploadSeqRef.current + 1;
     uploadSeqRef.current = seq;
     setError(null);
+    uploadingRef.current = true;
     setUploading(true);
     setUploadedImageUrl(null);
     revokePreview();
@@ -94,6 +107,7 @@ export function CreateWishModal({ onClose, onCreated }: CreateWishModalProps) {
       setError(err instanceof Error ? err.message : '图片上传失败，可以换一张再试试。');
     } finally {
       if (uploadSeqRef.current === seq) {
+        uploadingRef.current = false;
         setUploading(false);
       }
     }
@@ -104,6 +118,7 @@ export function CreateWishModal({ onClose, onCreated }: CreateWishModalProps) {
     revokePreview();
     setPreviewUrl(null);
     setUploadedImageUrl(null);
+    uploadingRef.current = false;
     setUploading(false);
   };
 
