@@ -1,0 +1,16 @@
+node_modules/
+dist/
+build/
+.superpowers/
+.worktrees/
+*.db
+*.db-wal
+*.db-shm
+data/
+.env
+.env.local
+.DS_Store
+android-parent/.gradle/
+android-parent/app/build/
+android-parent/build/
+android-parent/local.properties
