@@ -33,6 +33,7 @@ export interface SubmitTaskResult {
   task: TaskInstanceDTO;
   reward: TaskReward;
   idempotent: boolean;
+  isResubmission?: boolean;
   wallet: BeadWalletDTO;
 }
 
@@ -271,11 +272,12 @@ export function createVerificationService(
           result: {
             task: updated,
             reward: {
-              baseBeads: updated.precreditedBaseBeads,
-              rareBeads: updated.precreditedRareBeads,
+              baseBeads: 0,
+              rareBeads: 0,
               wishPoints: 0,
             },
             idempotent: false,
+            isResubmission: true,
             wallet,
           } satisfies SubmitTaskResult,
           eventsToEmit: [

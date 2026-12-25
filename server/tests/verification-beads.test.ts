@@ -316,6 +316,12 @@ describe('Unified bead wallet, Perler canvas, and idempotent verification/rework
     expect(resubmitRes.body.task.status).toBe('submitted_precredited');
     expect(resubmitRes.body.task.submittedImageUrl).toBe('/uploads/hw-fixed.jpg');
     expect(resubmitRes.body.task.reworkReason).toBeNull();
+    expect(resubmitRes.body.isResubmission).toBe(true);
+    expect(resubmitRes.body.reward).toEqual({
+      baseBeads: 0,
+      rareBeads: 0,
+      wishPoints: 0,
+    });
     expect(wallet.getWallet()).toMatchObject({
       totalBaseBeadsEarned: 10,
       totalRareBeadsEarned: 3,
