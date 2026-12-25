@@ -5,12 +5,13 @@ import {
   useEffect,
   useId,
   useMemo,
+  useRef,
   useState,
   type FormEvent,
   type ReactNode,
 } from 'react';
 import { Link, Outlet } from 'react-router-dom';
-import { ArrowLeft, KeyRound, Loader2, ShieldCheck } from 'lucide-react';
+import { ArrowLeft, KeyRound, Loader2, RefreshCw, ShieldCheck, WifiOff } from 'lucide-react';
 import {
   api,
   ApiError,
@@ -54,9 +55,9 @@ export function ParentAuthGate({ children }: ParentAuthGateProps) {
   const pinId = useId();
   const labelId = useId();
 
-  const [status, setStatus] = useState<'checking' | 'unauthenticated' | 'authenticated'>(
-    'checking',
-  );
+  const [status, setStatus] = useState<
+    'checking' | 'retry' | 'unauthenticated' | 'authenticated'
+  >('checking');
   const [token, setToken] = useState<string>('');
   const [deviceLabel, setDeviceLabel] = useState<string>(DEFAULT_DEVICE_LABEL);
 
@@ -64,20 +65,23 @@ export function ParentAuthGate({ children }: ParentAuthGateProps) {
   const [inputLabel, setInputLabel] = useState(DEFAULT_DEVICE_LABEL);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+  const verifySeqRef = useRef(0);
 
-  useEffect(() => {
-    let active = true;
+  const verifySavedToken = useCallback(() => {
     const saved = getParentToken();
     if (!saved) {
       setStatus('unauthenticated');
       return;
     }
 
+    const seq = ++verifySeqRef.current;
     setStatus('checking');
+    setError(null);
     void api
       .checkParentAuth()
       .then((res) => {
-        if (!active) {
+        if (!mountedRef.current || seq !== verifySeqRef.current) {
           return;
         }
         setToken(saved);
@@ -87,23 +91,30 @@ export function ParentAuthGate({ children }: ParentAuthGateProps) {
         window.AndroidParentBridge?.onAuthToken(saved);
       })
       .catch((err) => {
-        if (!active) {
+        if (!mountedRef.current || seq !== verifySeqRef.current) {
           return;
         }
-        clearParentToken();
-        setToken('');
-        setStatus('unauthenticated');
         if (err instanceof ApiError && err.status === 401) {
+          clearParentToken();
+          setToken('');
+          setStatus('unauthenticated');
           setError('登录已过期，请重新输入家长口令');
-        } else {
-          setError('暂无法验证原登录状态，请重新输入口令');
+          return;
         }
+        // 非 401 的网络波动或服务异常时保留本地 token，避免弱网被迫重输口令
+        setStatus('retry');
+        setError('网络连接不稳定，点击重试连接家长端');
       });
-
-    return () => {
-      active = false;
-    };
   }, []);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    verifySavedToken();
+    return () => {
+      mountedRef.current = false;
+      verifySeqRef.current += 1;
+    };
+  }, [verifySavedToken]);
 
   const logout = useCallback(() => {
     clearParentToken();
@@ -160,6 +171,42 @@ export function ParentAuthGate({ children }: ParentAuthGateProps) {
         <div className="paper-card flex w-full max-w-sm flex-col items-center gap-3 p-8 text-center">
           <Loader2 className="h-6 w-6 animate-spin text-lavender-deep" />
           <p className="text-sm text-ink-muted">正在确认家长端登录状态...</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (status === 'retry') {
+    return (
+      <div className="flex min-h-screen items-center justify-center px-4 py-8">
+        <div className="paper-card w-full max-w-sm space-y-5 p-6 text-center sm:p-7">
+          <span className="mx-auto inline-flex h-12 w-12 items-center justify-center rounded-2xl bg-amber-soft/75 text-ink">
+            <WifiOff className="h-6 w-6 text-amber-soft-deep" />
+          </span>
+          <div className="space-y-1.5">
+            <p className="text-xs tracking-[0.18em] text-ink-muted">拼豆计划 · 家长端</p>
+            <h1 className="text-lg font-semibold text-ink">暂未连上服务器</h1>
+            <p role="alert" className="text-xs leading-relaxed text-ink-muted">
+              {error ?? '网络连接不稳定，点击重试连接家长端'}
+            </p>
+          </div>
+          <div className="space-y-2.5">
+            <button
+              type="button"
+              onClick={verifySavedToken}
+              className="inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-full bg-lavender px-5 text-sm font-semibold text-ink shadow-xs transition hover:bg-lavender-deep/60"
+            >
+              <RefreshCw className="h-4 w-4" />
+              <span>重试连接</span>
+            </button>
+            <button
+              type="button"
+              onClick={logout}
+              className="inline-flex min-h-[44px] w-full items-center justify-center rounded-full border border-line bg-paper px-5 text-xs font-medium text-ink-muted transition hover:bg-cream-deep hover:text-ink"
+            >
+              切换口令重新登录
+            </button>
+          </div>
         </div>
       </div>
     );

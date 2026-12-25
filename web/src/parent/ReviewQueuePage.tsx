@@ -90,6 +90,7 @@ export function ReviewQueuePage() {
   const [completedOpen, setCompletedOpen] = useState(false);
   const [lightbox, setLightbox] = useState<{ src: string; alt: string } | null>(null);
   const praisingRef = useRef(false);
+  const pendingPraiseRef = useRef<Map<string, string>>(new Map());
 
   const loadTasks = useCallback(async (isInitial = false) => {
     if (isInitial) {
@@ -209,11 +210,17 @@ export function ReviewQueuePage() {
     setBusyTaskId(task.id);
     setError(null);
     setFeedback(null);
+    let praiseId = pendingPraiseRef.current.get(task.id);
+    if (!praiseId) {
+      praiseId = generatePraiseId();
+      pendingPraiseRef.current.set(task.id, praiseId);
+    }
     try {
       const res = await api.praiseTask(token, task.id, {
         message: '习惯坚持得很棒，给你点赞！',
-        praiseId: generatePraiseId(),
+        praiseId,
       });
+      pendingPraiseRef.current.delete(task.id);
       setFeedback(
         res.praiseGranted ? `已为「${task.title}」送出 +1 闪光豆！` : '这份赞赏已经送出啦',
       );

@@ -151,10 +151,15 @@ export function ParentLayout({ children }: ParentLayoutProps) {
   const [connectionState, setConnectionState] = useState<WsConnectionState>('connecting');
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const toastTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
+  const statusSeqRef = useRef(0);
 
   const fetchLiveStatus = useCallback(async () => {
+    const seq = ++statusSeqRef.current;
     try {
       const next = await api.getLiveStatus();
+      if (seq !== statusSeqRef.current) {
+        return;
+      }
       setLiveStatus(next);
     } catch {
       // 网络波动时保留上一次快照，等待重连刷新
@@ -199,6 +204,7 @@ export function ParentLayout({ children }: ParentLayoutProps) {
 
     const unsubscribeAny = client.onAny((event) => {
       if (event.type === 'state_snapshot' && isLiveStatusPayload(event.payload)) {
+        statusSeqRef.current += 1;
         setLiveStatus(event.payload);
         setRefreshTick((tick) => tick + 1);
       } else if (REFRESH_EVENT_TYPES.has(event.type)) {

@@ -9,7 +9,7 @@ import type {
   TaskTemplateDTO,
   WishDTO,
 } from '@doudou/shared';
-import { api, PARENT_TOKEN_STORAGE_KEY } from '../lib/api';
+import { api, ApiError, PARENT_TOKEN_STORAGE_KEY } from '../lib/api';
 import { LiveDashboardPage } from './LiveDashboardPage';
 import { ParentAuthGate } from './ParentAuthGate';
 import { ParentLayout } from './ParentLayout';
@@ -689,5 +689,216 @@ describe('Parent UI workflows', () => {
 
     // History item rendered
     expect(screen.getByText('草莓味奶茶')).toBeInTheDocument();
+  });
+
+  it('ReviewQueuePage supports approve-only (praise: false) and reuses identical praiseId when retrying failed completed-task praise', async () => {
+    window.localStorage.setItem(PARENT_TOKEN_STORAGE_KEY, 'tok-parent');
+    vi.spyOn(api, 'checkParentAuth').mockResolvedValue({ ok: true, deviceLabel: '家长小米手机' });
+
+    const hwTask = makeTask({
+      id: 't-hw-only',
+      title: '英语默写订正',
+      verificationType: 'quality_review',
+      status: 'submitted_precredited',
+      submittedAt: '2026-12-25T16:20:00+08:00',
+    });
+    const completedHabit = makeTask({
+      id: 't-habit-retry',
+      title: '跳绳打卡',
+      verificationType: 'habit_checkin',
+      status: 'completed',
+      submittedNote: '跳了 300 个',
+      approvedAt: '2026-12-25T15:30:00+08:00',
+    });
+
+    vi.spyOn(api, 'getTodayTasks').mockResolvedValue({
+      date: '2026-12-25',
+      tasks: [hwTask, completedHabit],
+      reworkTasks: [],
+    });
+
+    const approveSpy = vi.spyOn(api, 'approveTask').mockResolvedValue({
+      task: { ...hwTask, status: 'completed' },
+      restoredWishPoints: 0,
+      praiseGranted: false,
+      wallet: makeWallet(),
+    });
+    const praiseSpy = vi
+      .spyOn(api, 'praiseTask')
+      .mockRejectedValueOnce(new Error('4G 超时'))
+      .mockResolvedValueOnce({
+        task: completedHabit,
+        praiseGranted: true,
+        message: '习惯坚持得很棒，给你点赞！',
+        wallet: makeWallet({ availableRareBeads: 4 }),
+      })
+      .mockResolvedValueOnce({
+        task: completedHabit,
+        praiseGranted: true,
+        message: '习惯坚持得很棒，给你点赞！',
+        wallet: makeWallet({ availableRareBeads: 5 }),
+      });
+
+    renderParentApp('/parent/review');
+
+    const hwCard = await screen.findByTestId('review-card-t-hw-only');
+    fireEvent.click(within(hwCard).getByRole('button', { name: '仅验收通过' }));
+    await waitFor(() => {
+      expect(approveSpy).toHaveBeenCalledWith('tok-parent', 't-hw-only', { praise: false });
+    });
+
+    // Expand completed records and trigger praise that fails first, then retries
+    fireEvent.click(screen.getByRole('button', { name: /今日已验收 \/ 习惯打卡记录/ }));
+    const praiseButtons = await screen.findAllByRole('button', { name: '赞赏' });
+    fireEvent.click(praiseButtons[praiseButtons.length - 1]);
+    expect(await screen.findByRole('alert')).toHaveTextContent('4G 超时');
+
+    // Retry praise -> must reuse identical praiseId
+    const retryButtons = screen.getAllByRole('button', { name: '赞赏' });
+    fireEvent.click(retryButtons[retryButtons.length - 1]);
+    await waitFor(() => {
+      expect(praiseSpy).toHaveBeenCalledTimes(2);
+    });
+    const firstPraiseId = praiseSpy.mock.calls[0][2]?.praiseId;
+    const secondPraiseId = praiseSpy.mock.calls[1][2]?.praiseId;
+    expect(typeof firstPraiseId).toBe('string');
+    expect(secondPraiseId).toBe(firstPraiseId);
+
+    // After success, a subsequent praise generates a fresh praiseId
+    const nextButtons = screen.getAllByRole('button', { name: '赞赏' });
+    fireEvent.click(nextButtons[nextButtons.length - 1]);
+    await waitFor(() => {
+      expect(praiseSpy).toHaveBeenCalledTimes(3);
+    });
+    expect(praiseSpy.mock.calls[2][2]?.praiseId).not.toBe(firstPraiseId);
+  });
+
+  it('LiveDashboardPage reports base-bead-only feedback when reschedule response has onTimeBonusEligible=false', async () => {
+    window.localStorage.setItem(PARENT_TOKEN_STORAGE_KEY, 'tok-parent');
+    vi.spyOn(api, 'checkParentAuth').mockResolvedValue({ ok: true, deviceLabel: '家长小米手机' });
+
+    const pendingTask = makeTask({
+      id: 't-no-bonus',
+      title: '练字 15 分钟',
+      status: 'pending',
+      onTimeBonusEligible: false,
+      plannedStartAt: '2026-12-25T17:00:00+08:00',
+      latestDeadlineAt: '2026-12-25T20:00:00+08:00',
+    });
+
+    vi.spyOn(api, 'getTodayTasks').mockResolvedValue({
+      date: '2026-12-25',
+      tasks: [pendingTask],
+      reworkTasks: [],
+    });
+    vi.spyOn(api, 'parentRescheduleTask').mockResolvedValue({
+      ...pendingTask,
+      plannedStartAt: '2026-12-25T18:00:00+08:00',
+      latestDeadlineAt: '2026-12-25T21:00:00+08:00',
+      onTimeBonusEligible: false,
+    });
+
+    renderParentApp('/parent');
+
+    const card = await screen.findByTestId('parent-task-t-no-bonus');
+    fireEvent.click(within(card).getByRole('button', { name: '顺延/改时间' }));
+    const dialog = screen.getByRole('dialog', { name: /顺延 \/ 调整时间/ });
+    // Uncheck keep bonus
+    fireEvent.click(within(dialog).getByRole('checkbox'));
+    fireEvent.click(within(dialog).getByRole('button', { name: '确认调整' }));
+
+    const status = await screen.findByRole('status');
+    expect(status).toHaveTextContent('已按当前资格保留基础豆');
+    expect(status).not.toHaveTextContent('准点加成已保留');
+  });
+
+  it('ParentAuthGate keeps stored token and offers retry on transient 5xx/network error, while clearing token on 401', async () => {
+    window.localStorage.setItem(PARENT_TOKEN_STORAGE_KEY, 'tok-weak-net');
+    const onAuthToken = vi.fn();
+    window.AndroidParentBridge = { onAuthToken };
+
+    const checkSpy = vi
+      .spyOn(api, 'checkParentAuth')
+      .mockRejectedValueOnce(new ApiError(503, '服务暂时不可用'))
+      .mockResolvedValueOnce({ ok: true, deviceLabel: '家长小米手机' });
+
+    renderParentApp('/parent');
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('网络连接不稳定，点击重试连接家长端');
+    expect(window.localStorage.getItem(PARENT_TOKEN_STORAGE_KEY)).toBe('tok-weak-net');
+    expect(screen.queryByLabelText('家长口令')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: '重试连接' }));
+    await waitFor(() => {
+      expect(checkSpy).toHaveBeenCalledTimes(2);
+    });
+    expect(onAuthToken).toHaveBeenCalledWith('tok-weak-net');
+    expect(await screen.findByText('当前空闲')).toBeInTheDocument();
+
+    cleanup();
+    // 401 must clear stored token and return to PIN gate
+    window.localStorage.setItem(PARENT_TOKEN_STORAGE_KEY, 'tok-expired');
+    checkSpy.mockRejectedValueOnce(new ApiError(401, '家长登录已失效'));
+    renderParentApp('/parent');
+
+    expect(await screen.findByLabelText('家长口令')).toBeInTheDocument();
+    expect(await screen.findByRole('alert')).toHaveTextContent('登录已过期，请重新输入家长口令');
+    expect(window.localStorage.getItem(PARENT_TOKEN_STORAGE_KEY)).toBeNull();
+  });
+
+  it('ParentLayout discards stale in-flight getLiveStatus response resolving after a newer WS state_snapshot', async () => {
+    window.localStorage.setItem(PARENT_TOKEN_STORAGE_KEY, 'tok-parent');
+    vi.spyOn(api, 'checkParentAuth').mockResolvedValue({ ok: true, deviceLabel: '家长小米手机' });
+
+    let resolveStale!: (value: LiveStatusDTO) => void;
+    const stalePromise = new Promise<LiveStatusDTO>((resolve) => {
+      resolveStale = resolve;
+    });
+    vi.spyOn(api, 'getLiveStatus').mockReturnValueOnce(stalePromise);
+
+    const activeTask = makeTask({
+      id: 't-fresh',
+      title: '古诗背诵',
+      status: 'focusing',
+    });
+
+    renderParentApp('/parent');
+    await waitFor(() => {
+      expect(mockCreateWsClient).toHaveBeenCalledWith('parent', 'tok-parent');
+    });
+
+    // Newer WS snapshot arrives first while initial HTTP request is still in-flight
+    act(() => {
+      emitWsEvent({
+        type: 'state_snapshot',
+        timestamp: '2026-12-25T16:45:00+08:00',
+        payload: makeLiveStatus({
+          state: 'focusing',
+          activeTask,
+          elapsedSeconds: 180,
+          pendingReviewCount: 3,
+        }) as unknown as Record<string, unknown>,
+      });
+    });
+
+    expect(await screen.findByText(/正在专注：古诗背诵/)).toBeInTheDocument();
+
+    // Now the older HTTP response resolves with idle/0 — must be ignored
+    await act(async () => {
+      resolveStale(
+        makeLiveStatus({
+          state: 'idle',
+          activeTask: null,
+          elapsedSeconds: 0,
+          pendingReviewCount: 0,
+        }),
+      );
+      await Promise.resolve();
+    });
+
+    expect(screen.getByText(/正在专注：古诗背诵/)).toBeInTheDocument();
+    expect(screen.queryByText('当前空闲')).not.toBeInTheDocument();
+    const nav = screen.getByRole('navigation', { name: '家长端导航' });
+    expect(within(nav).getByRole('link', { name: '待验收（3）' })).toBeInTheDocument();
   });
 });

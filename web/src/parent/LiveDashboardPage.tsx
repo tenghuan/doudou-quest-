@@ -467,7 +467,11 @@ export function LiveDashboardPage() {
     const updated = await api.parentRescheduleTask(token, taskId, payload);
     setTasks((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
     setReworkTasks((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
-    setFeedback(`已调整「${updated.title}」的时间，准点加成已保留`);
+    setFeedback(
+      `已调整「${updated.title}」的时间，${
+        updated.onTimeBonusEligible ? '准点加成已保留' : '已按当前资格保留基础豆'
+      }`,
+    );
     refreshAll();
   };
 
