@@ -1,0 +1,652 @@
+import { useCallback, useEffect, useId, useState, type FormEvent } from 'react';
+import {
+  CheckCircle2,
+  Loader2,
+  RefreshCw,
+  Repeat,
+  Trash2,
+  X,
+} from 'lucide-react';
+import type {
+  FocusMode,
+  TaskTemplateDTO,
+  TimingSemantic,
+  VerificationType,
+} from '@doudou/shared';
+import { api } from '../lib/api';
+import { FOCUS_MODE_LABELS, VERIFICATION_LABELS, isValidHhmm } from '../child/childTime';
+import { useParentAuth } from './ParentAuthGate';
+import { useParentRealtime } from './ParentLayout';
+
+const TIMING_LABELS: Record<TimingSemantic, string> = {
+  deliverable: '交付型',
+  duration_target: '时长型',
+};
+
+function defaultByVerification(type: VerificationType): {
+  focusMode: FocusMode;
+  timingSemantic: TimingSemantic;
+} {
+  switch (type) {
+    case 'quality_review':
+      return { focusMode: 'desktop_companion', timingSemantic: 'deliverable' };
+    case 'habit_checkin':
+      return { focusMode: 'offscreen_timer', timingSemantic: 'duration_target' };
+    case 'screen_time_screenshot':
+      return { focusMode: 'offscreen_timer', timingSemantic: 'deliverable' };
+  }
+}
+
+interface CreateTaskModalProps {
+  onClose: () => void;
+  onCreated: (kind: 'adhoc' | 'template', title: string) => void;
+}
+
+function CreateTaskModal({ onClose, onCreated }: CreateTaskModalProps) {
+  const { token } = useParentAuth();
+  const titleId = useId();
+  const verifyId = useId();
+  const focusId = useId();
+  const timingId = useId();
+  const minutesId = useId();
+  const beadsId = useId();
+  const startId = useId();
+  const deadlineId = useId();
+
+  const [mode, setMode] = useState<'adhoc' | 'template'>('adhoc');
+  const [title, setTitle] = useState('');
+  const [verificationType, setVerificationType] = useState<VerificationType>('quality_review');
+  const [focusMode, setFocusMode] = useState<FocusMode>('desktop_companion');
+  const [timingSemantic, setTimingSemantic] = useState<TimingSemantic>('deliverable');
+  const [estimatedMinutes, setEstimatedMinutes] = useState('20');
+  const [baseBeads, setBaseBeads] = useState('3');
+  const [startHhmm, setStartHhmm] = useState('');
+  const [latestDeadlineHhmm, setLatestDeadlineHhmm] = useState('20:30');
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !submitting) {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onClose, submitting]);
+
+  const handleVerificationChange = (next: VerificationType) => {
+    setVerificationType(next);
+    const defaults = defaultByVerification(next);
+    setFocusMode(defaults.focusMode);
+    setTimingSemantic(defaults.timingSemantic);
+  };
+
+  const handleSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (submitting) {
+      return;
+    }
+    const trimmedTitle = title.trim();
+    if (!trimmedTitle) {
+      setError('请填写任务标题');
+      return;
+    }
+    const mins = Number(estimatedMinutes);
+    if (!Number.isInteger(mins) || mins < 1) {
+      setError('预计时长必须是大于等于 1 的整数分钟');
+      return;
+    }
+    const beads = Number(baseBeads);
+    if (!Number.isInteger(beads) || beads < 0) {
+      setError('基础豆数必须是大于等于 0 的整数');
+      return;
+    }
+    if (!isValidHhmm(latestDeadlineHhmm)) {
+      setError('请填写有效的最晚截止时间');
+      return;
+    }
+    const trimmedStart = startHhmm.trim();
+    if (trimmedStart) {
+      if (!isValidHhmm(trimmedStart)) {
+        setError('开始时间格式应为 HH:MM');
+        return;
+      }
+      if (trimmedStart > latestDeadlineHhmm) {
+        setError('开始时间不能晚于最晚截止时间');
+        return;
+      }
+    }
+
+    setSubmitting(true);
+    setError(null);
+    try {
+      if (mode === 'adhoc') {
+        await api.createAdhocTask(token, {
+          title: trimmedTitle,
+          verificationType,
+          focusMode,
+          timingSemantic,
+          estimatedMinutes: mins,
+          baseBeads: beads,
+          latestDeadlineHhmm,
+          ...(trimmedStart ? { plannedStartHhmm: trimmedStart } : {}),
+        });
+      } else {
+        await api.createTemplate(token, {
+          title: trimmedTitle,
+          verificationType,
+          focusMode,
+          timingSemantic,
+          estimatedMinutes: mins,
+          baseBeads: beads,
+          suggestedStartHhmm: trimmedStart || null,
+          latestDeadlineHhmm,
+          isDailyRepeat: true,
+          active: true,
+        });
+      }
+      onCreated(mode, trimmedTitle);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '保存任务失败，请稍后重试');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-end justify-center bg-ink/40 p-2 backdrop-blur-[2px] sm:items-center sm:p-4"
+      onClick={(e) => {
+        if (e.target === e.currentTarget && !submitting) {
+          onClose();
+        }
+      }}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="派发任务"
+        className="paper-card max-h-[92vh] w-full max-w-md space-y-4 overflow-y-auto p-5"
+      >
+        <div className="flex items-start justify-between gap-2">
+          <div>
+            <h2 className="text-base font-semibold text-ink">派发任务</h2>
+            <p className="text-xs text-ink-muted">可发今日临时任务，也可设为每日重复模板</p>
+          </div>
+          <button
+            type="button"
+            aria-label="关闭弹窗"
+            disabled={submitting}
+            onClick={onClose}
+            className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-full border border-line bg-cream text-ink-muted"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <div className="grid grid-cols-2 gap-2 rounded-2xl bg-cream-deep/70 p-1">
+          <button
+            type="button"
+            onClick={() => setMode('adhoc')}
+            className={`min-h-[44px] rounded-xl text-xs font-semibold transition ${
+              mode === 'adhoc' ? 'bg-paper text-ink shadow-xs' : 'text-ink-muted'
+            }`}
+          >
+            单次临时任务
+          </button>
+          <button
+            type="button"
+            onClick={() => setMode('template')}
+            className={`min-h-[44px] rounded-xl text-xs font-semibold transition ${
+              mode === 'template' ? 'bg-paper text-ink shadow-xs' : 'text-ink-muted'
+            }`}
+          >
+            每日重复模板
+          </button>
+        </div>
+
+        <form onSubmit={(e) => void handleSubmit(e)} className="space-y-3.5">
+          <div className="space-y-1">
+            <label htmlFor={titleId} className="block text-xs font-medium text-ink">
+              任务标题
+            </label>
+            <input
+              id={titleId}
+              type="text"
+              maxLength={60}
+              value={title}
+              onChange={(e) => {
+                setTitle(e.target.value);
+                if (error) setError(null);
+              }}
+              placeholder="例如：数学计算 2 页、整理书桌"
+              className="min-h-[46px] w-full rounded-2xl border border-line bg-cream/70 px-3.5 text-sm text-ink focus:border-mint-deep focus:bg-paper focus:outline-none"
+            />
+          </div>
+
+          <div className="space-y-1">
+            <label htmlFor={verifyId} className="block text-xs font-medium text-ink">
+              验收方式
+            </label>
+            <select
+              id={verifyId}
+              value={verificationType}
+              onChange={(e) => handleVerificationChange(e.target.value as VerificationType)}
+              className="min-h-[46px] w-full rounded-2xl border border-line bg-cream/70 px-3 text-sm text-ink focus:border-mint-deep focus:bg-paper focus:outline-none"
+            >
+              <option value="quality_review">拍照抽检</option>
+              <option value="habit_checkin">习惯打卡</option>
+              <option value="screen_time_screenshot">屏幕时长截图</option>
+            </select>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div className="space-y-1">
+              <label htmlFor={focusId} className="block text-xs font-medium text-ink">
+                专注模式
+              </label>
+              <select
+                id={focusId}
+                value={focusMode}
+                onChange={(e) => setFocusMode(e.target.value as FocusMode)}
+                className="min-h-[46px] w-full rounded-2xl border border-line bg-cream/70 px-3 text-xs text-ink focus:border-mint-deep focus:bg-paper focus:outline-none"
+              >
+                <option value="desktop_companion">桌前常亮</option>
+                <option value="offscreen_timer">离屏计时</option>
+              </select>
+            </div>
+            <div className="space-y-1">
+              <label htmlFor={timingId} className="block text-xs font-medium text-ink">
+                计时语义
+              </label>
+              <select
+                id={timingId}
+                value={timingSemantic}
+                onChange={(e) => setTimingSemantic(e.target.value as TimingSemantic)}
+                className="min-h-[46px] w-full rounded-2xl border border-line bg-cream/70 px-3 text-xs text-ink focus:border-mint-deep focus:bg-paper focus:outline-none"
+              >
+                <option value="deliverable">交付型</option>
+                <option value="duration_target">时长型</option>
+              </select>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div className="space-y-1">
+              <label htmlFor={minutesId} className="block text-xs font-medium text-ink">
+                预计时长（分钟）
+              </label>
+              <input
+                id={minutesId}
+                type="number"
+                inputMode="numeric"
+                min={1}
+                step={1}
+                value={estimatedMinutes}
+                onChange={(e) => setEstimatedMinutes(e.target.value)}
+                className="min-h-[46px] w-full rounded-2xl border border-line bg-cream/70 px-3 text-sm tabular-nums text-ink focus:border-mint-deep focus:bg-paper focus:outline-none"
+              />
+            </div>
+            <div className="space-y-1">
+              <label htmlFor={beadsId} className="block text-xs font-medium text-ink">
+                基础豆数
+              </label>
+              <input
+                id={beadsId}
+                type="number"
+                inputMode="numeric"
+                min={0}
+                step={1}
+                value={baseBeads}
+                onChange={(e) => setBaseBeads(e.target.value)}
+                className="min-h-[46px] w-full rounded-2xl border border-line bg-cream/70 px-3 text-sm tabular-nums text-ink focus:border-mint-deep focus:bg-paper focus:outline-none"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div className="space-y-1">
+              <label htmlFor={startId} className="block text-xs font-medium text-ink">
+                {mode === 'adhoc' ? '计划开始时间（可选）' : '建议开始时间（可选）'}
+              </label>
+              <input
+                id={startId}
+                type="time"
+                value={startHhmm}
+                onChange={(e) => setStartHhmm(e.target.value)}
+                className="min-h-[46px] w-full rounded-2xl border border-line bg-cream/70 px-3 text-sm tabular-nums text-ink focus:border-mint-deep focus:bg-paper focus:outline-none"
+              />
+            </div>
+            <div className="space-y-1">
+              <label htmlFor={deadlineId} className="block text-xs font-medium text-ink">
+                最晚截止时间
+              </label>
+              <input
+                id={deadlineId}
+                type="time"
+                value={latestDeadlineHhmm}
+                onChange={(e) => setLatestDeadlineHhmm(e.target.value)}
+                className="min-h-[46px] w-full rounded-2xl border border-line bg-cream/70 px-3 text-sm tabular-nums text-ink focus:border-mint-deep focus:bg-paper focus:outline-none"
+              />
+            </div>
+          </div>
+
+          {error ? (
+            <p
+              role="alert"
+              className="rounded-xl border border-amber-soft-deep/60 bg-amber-soft/45 px-3 py-2 text-xs text-ink"
+            >
+              {error}
+            </p>
+          ) : null}
+
+          <div className="flex gap-2 pt-1">
+            <button
+              type="button"
+              disabled={submitting}
+              onClick={onClose}
+              className="inline-flex min-h-[46px] flex-1 items-center justify-center rounded-full border border-line bg-paper text-sm text-ink-muted"
+            >
+              取消
+            </button>
+            <button
+              type="submit"
+              disabled={submitting}
+              className="inline-flex min-h-[46px] flex-1 items-center justify-center gap-1.5 rounded-full bg-mint text-sm font-semibold text-ink transition hover:bg-mint-deep/60 disabled:opacity-60"
+            >
+              {submitting ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
+              <span>{mode === 'adhoc' ? '确认派发' : '保存每日模板'}</span>
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}
+
+export function TaskManagePage() {
+  const { token } = useParentAuth();
+  const { refreshTick, refreshAll } = useParentRealtime();
+
+  const [templates, setTemplates] = useState<TaskTemplateDTO[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<string | null>(null);
+
+  const [createOpen, setCreateOpen] = useState(false);
+  const [togglingId, setTogglingId] = useState<string | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<TaskTemplateDTO | null>(null);
+  const [deleting, setDeleting] = useState(false);
+
+  const loadTemplates = useCallback(
+    async (isInitial = false) => {
+      if (isInitial) {
+        setLoading(true);
+      }
+      setError(null);
+      try {
+        const list = await api.listTemplates(token);
+        setTemplates(list);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : '加载任务模板失败，请稍后重试');
+      } finally {
+        setLoading(false);
+      }
+    },
+    [token],
+  );
+
+  useEffect(() => {
+    void loadTemplates(true);
+  }, [loadTemplates]);
+
+  useEffect(() => {
+    if (refreshTick > 0) {
+      void loadTemplates(false);
+    }
+  }, [refreshTick, loadTemplates]);
+
+  useEffect(() => {
+    if (!deleteTarget) {
+      return;
+    }
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !deleting) {
+        setDeleteTarget(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [deleteTarget, deleting]);
+
+  const handleToggle = async (tpl: TaskTemplateDTO) => {
+    if (togglingId !== null) {
+      return;
+    }
+    setTogglingId(tpl.id);
+    setError(null);
+    setFeedback(null);
+    try {
+      const updated = await api.toggleTemplate(token, tpl.id, !tpl.active);
+      setTemplates((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
+      setFeedback(updated.active ? `已启用「${updated.title}」` : `已暂停「${updated.title}」`);
+      refreshAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '切换模板状态失败');
+    } finally {
+      setTogglingId(null);
+    }
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!deleteTarget || deleting) {
+      return;
+    }
+    setDeleting(true);
+    setError(null);
+    setFeedback(null);
+    try {
+      await api.deleteTemplate(token, deleteTarget.id);
+      setTemplates((prev) => prev.filter((item) => item.id !== deleteTarget.id));
+      setFeedback(`已删除模板「${deleteTarget.title}」`);
+      setDeleteTarget(null);
+      refreshAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '删除模板失败，请稍后重试');
+      setDeleteTarget(null);
+    } finally {
+      setDeleting(false);
+    }
+  };
+
+  return (
+    <div className="space-y-4">
+      <div className="flex items-center justify-between gap-3">
+        <div>
+          <h1 className="text-lg font-semibold text-ink">任务与模板管理</h1>
+          <p className="text-xs text-ink-muted">日常模板会自动生成今日计划</p>
+        </div>
+        <button
+          type="button"
+          onClick={() => setCreateOpen(true)}
+          className="inline-flex min-h-[48px] shrink-0 items-center gap-1 rounded-full bg-mint px-4 text-sm font-semibold text-ink shadow-xs transition hover:bg-mint-deep/60"
+        >
+          <span>+ 派发任务</span>
+        </button>
+      </div>
+
+      {feedback ? (
+        <div
+          role="status"
+          className="paper-card flex items-center justify-between gap-2 border-mint-deep/60 bg-mint/35 px-4 py-3 text-xs text-ink"
+        >
+          <span className="flex items-center gap-2">
+            <CheckCircle2 className="h-4 w-4 shrink-0 text-mint-deep" />
+            <span>{feedback}</span>
+          </span>
+          <button
+            type="button"
+            aria-label="关闭提示"
+            onClick={() => setFeedback(null)}
+            className="inline-flex h-7 w-7 items-center justify-center rounded-full text-ink-muted"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      ) : null}
+
+      {error ? (
+        <div
+          role="alert"
+          className="paper-card flex items-center justify-between gap-3 border-amber-soft-deep/70 bg-amber-soft/45 px-4 py-3 text-xs text-ink"
+        >
+          <span>{error}</span>
+          <button
+            type="button"
+            onClick={() => void loadTemplates(false)}
+            className="inline-flex min-h-[44px] items-center gap-1 rounded-full border border-line bg-paper px-3 text-xs font-medium text-ink"
+          >
+            <RefreshCw className="h-3.5 w-3.5" />
+            <span>重试</span>
+          </button>
+        </div>
+      ) : null}
+
+      {loading ? (
+        <div className="paper-card flex min-h-[160px] items-center justify-center text-sm text-ink-muted">
+          正在加载任务模板...
+        </div>
+      ) : templates.length === 0 ? (
+        <div className="paper-card space-y-2 p-8 text-center">
+          <Repeat className="mx-auto h-7 w-7 text-mint-deep" />
+          <p className="text-sm font-medium text-ink">还没有每日重复模板</p>
+          <p className="text-xs text-ink-muted">点右上角「+ 派发任务」添加日常打卡或临时作业吧</p>
+        </div>
+      ) : (
+        <div className="space-y-3">
+          {templates.map((tpl) => (
+            <article
+              key={tpl.id}
+              data-testid={`template-card-${tpl.id}`}
+              className={`paper-card space-y-3 p-4 ${tpl.active ? '' : 'opacity-70'}`}
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0 flex-1 space-y-1.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <h2 className="text-sm font-semibold text-ink">{tpl.title}</h2>
+                    {tpl.isDailyRepeat ? (
+                      <span className="rounded-full bg-mint/60 px-2 py-0.5 text-[11px] font-medium text-ink">
+                        每日重复
+                      </span>
+                    ) : null}
+                    <span className="rounded-full bg-cream-deep px-2 py-0.5 text-[11px] text-ink-muted">
+                      {tpl.active ? '已启用' : '已暂停'}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-ink-muted">
+                    <span>{VERIFICATION_LABELS[tpl.verificationType]}</span>
+                    <span>{FOCUS_MODE_LABELS[tpl.focusMode]}</span>
+                    <span>{TIMING_LABELS[tpl.timingSemantic]}</span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs tabular-nums text-ink-muted">
+                    {tpl.suggestedStartHhmm ? <span>建议 {tpl.suggestedStartHhmm}</span> : null}
+                    <span>截止 {tpl.latestDeadlineHhmm}</span>
+                    <span>约 {tpl.estimatedMinutes} 分钟</span>
+                    <span className="font-medium text-ink">{tpl.baseBeads} 颗基础豆</span>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={tpl.active}
+                  aria-label={`${tpl.active ? '暂停' : '启用'}模板 ${tpl.title}`}
+                  disabled={togglingId === tpl.id}
+                  onClick={() => void handleToggle(tpl)}
+                  className={`relative inline-flex h-[44px] w-[60px] shrink-0 items-center rounded-full px-1 transition ${
+                    tpl.active ? 'bg-mint-deep' : 'bg-cream-deep'
+                  }`}
+                >
+                  <span
+                    className={`inline-block h-7 w-7 rounded-full bg-paper shadow-xs transition-transform ${
+                      tpl.active ? 'translate-x-5' : 'translate-x-0'
+                    }`}
+                  />
+                </button>
+              </div>
+
+              <div className="flex justify-end border-t border-line/70 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setDeleteTarget(tpl)}
+                  className="inline-flex min-h-[44px] items-center gap-1 rounded-full px-3 text-xs text-ink-muted transition hover:bg-blush/35 hover:text-ink"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  <span>删除</span>
+                </button>
+              </div>
+            </article>
+          ))}
+        </div>
+      )}
+
+      {createOpen ? (
+        <CreateTaskModal
+          onClose={() => setCreateOpen(false)}
+          onCreated={(kind, createdTitle) => {
+            setCreateOpen(false);
+            setFeedback(
+              kind === 'adhoc'
+                ? `已派发临时任务「${createdTitle}」`
+                : `已保存每日模板「${createdTitle}」并生成今日计划`,
+            );
+            void loadTemplates(false);
+            refreshAll();
+          }}
+        />
+      ) : null}
+
+      {deleteTarget ? (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-ink/40 p-4 backdrop-blur-[2px]"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !deleting) {
+              setDeleteTarget(null);
+            }
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="确认删除模板"
+            className="paper-card w-full max-w-sm space-y-4 p-5 text-center"
+          >
+            <h2 className="text-base font-semibold text-ink">确认删除模板？</h2>
+            <p className="text-xs leading-relaxed text-ink-muted">
+              删除「<span className="font-medium text-ink">{deleteTarget.title}</span>」后，明天起将不再自动生成该任务（已生成的今日任务不受影响）。
+            </p>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                disabled={deleting}
+                onClick={() => setDeleteTarget(null)}
+                className="inline-flex min-h-[44px] flex-1 items-center justify-center rounded-full border border-line bg-paper text-sm text-ink-muted"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                disabled={deleting}
+                onClick={() => void handleConfirmDelete()}
+                className="inline-flex min-h-[44px] flex-1 items-center justify-center rounded-full bg-blush px-4 text-sm font-semibold text-ink disabled:opacity-60"
+              >
+                {deleting ? '删除中...' : '确认删除'}
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+    </div>
+  );
+}

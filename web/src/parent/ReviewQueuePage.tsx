@@ -1,0 +1,539 @@
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import {
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  ClipboardCheck,
+  Heart,
+  Loader2,
+  RefreshCw,
+  RotateCcw,
+  Sparkles,
+  X,
+  ZoomIn,
+} from 'lucide-react';
+import type { TaskInstanceDTO } from '@doudou/shared';
+import { api } from '../lib/api';
+import { VERIFICATION_LABELS, formatShanghaiHhmm } from '../child/childTime';
+import { useParentAuth } from './ParentAuthGate';
+import { useParentRealtime } from './ParentLayout';
+
+export interface PhotoLightboxProps {
+  src: string;
+  alt: string;
+  onClose: () => void;
+}
+
+export function PhotoLightbox({ src, alt, onClose }: PhotoLightboxProps) {
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onClose]);
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="照片放大查看"
+      className="fixed inset-0 z-50 flex flex-col items-center justify-center bg-ink/90 p-3 backdrop-blur-xs"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) {
+          onClose();
+        }
+      }}
+    >
+      <div className="mb-3 flex w-full max-w-2xl items-center justify-between gap-2 text-paper">
+        <p className="truncate text-sm font-medium">{alt}</p>
+        <button
+          type="button"
+          aria-label="关闭预览"
+          onClick={onClose}
+          className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-full bg-paper/15 text-paper transition hover:bg-paper/25"
+        >
+          <X className="h-5 w-5" />
+        </button>
+      </div>
+      <div className="flex max-h-[82vh] w-full max-w-2xl items-center justify-center overflow-auto rounded-2xl bg-ink/40">
+        <img src={src} alt={alt} className="max-h-[80vh] w-auto max-w-full object-contain" />
+      </div>
+    </div>
+  );
+}
+
+function generatePraiseId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `praise-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+export function ReviewQueuePage() {
+  const { token } = useParentAuth();
+  const { refreshTick, refreshAll } = useParentRealtime();
+  const reasonPrefix = useId();
+
+  const [tasks, setTasks] = useState<TaskInstanceDTO[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<string | null>(null);
+
+  const [busyTaskId, setBusyTaskId] = useState<string | null>(null);
+  const [reworkOpenId, setReworkOpenId] = useState<string | null>(null);
+  const [reworkReasons, setReworkReasons] = useState<Record<string, string>>({});
+  const [reworkErrors, setReworkErrors] = useState<Record<string, string>>({});
+
+  const [completedOpen, setCompletedOpen] = useState(false);
+  const [lightbox, setLightbox] = useState<{ src: string; alt: string } | null>(null);
+  const praisingRef = useRef(false);
+
+  const loadTasks = useCallback(async (isInitial = false) => {
+    if (isInitial) {
+      setLoading(true);
+    }
+    setError(null);
+    try {
+      const res = await api.getTodayTasks();
+      setTasks(res.tasks);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '加载待验收队列失败，请稍后重试');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadTasks(true);
+  }, [loadTasks]);
+
+  useEffect(() => {
+    if (refreshTick > 0) {
+      void loadTasks(false);
+    }
+  }, [refreshTick, loadTasks]);
+
+  const pendingReviewTasks = useMemo(
+    () =>
+      tasks
+        .filter((t) => t.status === 'submitted_precredited')
+        .sort((a, b) => (a.submittedAt ?? a.updatedAt).localeCompare(b.submittedAt ?? b.updatedAt)),
+    [tasks],
+  );
+
+  const completedTodayTasks = useMemo(
+    () =>
+      tasks
+        .filter((t) => t.status === 'completed')
+        .sort((a, b) => (b.approvedAt ?? b.updatedAt).localeCompare(a.approvedAt ?? a.updatedAt)),
+    [tasks],
+  );
+
+  const handleApprove = async (task: TaskInstanceDTO, praise: boolean) => {
+    if (busyTaskId !== null) {
+      return;
+    }
+    setBusyTaskId(task.id);
+    setError(null);
+    setFeedback(null);
+    try {
+      const res = await api.approveTask(
+        token,
+        task.id,
+        praise ? { praise: true, message: '验收通过，写得很认真！' } : { praise: false },
+      );
+      setTasks((prev) => prev.map((t) => (t.id === res.task.id ? res.task : t)));
+      setFeedback(
+        praise && res.praiseGranted
+          ? `已通过「${task.title}」并送上 +1 闪光豆赞赏！`
+          : `已通过「${task.title}」验收`,
+      );
+      refreshAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '验收操作失败，请稍后重试');
+    } finally {
+      setBusyTaskId(null);
+    }
+  };
+
+  const handleConfirmRework = async (task: TaskInstanceDTO) => {
+    if (busyTaskId !== null) {
+      return;
+    }
+    const reason = (reworkReasons[task.id] ?? '').trim();
+    if (!reason) {
+      setReworkErrors((prev) => ({
+        ...prev,
+        [task.id]: '请先填写具体的退回原因，方便孩子修改哦',
+      }));
+      return;
+    }
+
+    setBusyTaskId(task.id);
+    setError(null);
+    setFeedback(null);
+    setReworkErrors((prev) => {
+      const next = { ...prev };
+      delete next[task.id];
+      return next;
+    });
+    try {
+      const res = await api.reworkTask(token, task.id, reason);
+      setTasks((prev) => prev.map((t) => (t.id === res.task.id ? res.task : t)));
+      setReworkOpenId(null);
+      setReworkReasons((prev) => {
+        const next = { ...prev };
+        delete next[task.id];
+        return next;
+      });
+      setFeedback(`已退回「${task.title}」请孩子补充，已温和提示原因`);
+      refreshAll();
+    } catch (err) {
+      setReworkErrors((prev) => ({
+        ...prev,
+        [task.id]: err instanceof Error ? err.message : '退回失败，请重试',
+      }));
+    } finally {
+      setBusyTaskId(null);
+    }
+  };
+
+  const handlePraiseCompleted = async (task: TaskInstanceDTO) => {
+    if (praisingRef.current) {
+      return;
+    }
+    praisingRef.current = true;
+    setBusyTaskId(task.id);
+    setError(null);
+    setFeedback(null);
+    try {
+      const res = await api.praiseTask(token, task.id, {
+        message: '习惯坚持得很棒，给你点赞！',
+        praiseId: generatePraiseId(),
+      });
+      setFeedback(
+        res.praiseGranted ? `已为「${task.title}」送出 +1 闪光豆！` : '这份赞赏已经送出啦',
+      );
+      refreshAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '发送点赞失败，请重试');
+    } finally {
+      praisingRef.current = false;
+      setBusyTaskId(null);
+    }
+  };
+
+  if (loading) {
+    return (
+      <div className="paper-card flex min-h-[200px] items-center justify-center p-6 text-sm text-ink-muted">
+        正在加载待验收照片...
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-4">
+      <div className="flex items-center justify-between px-1">
+        <div>
+          <h1 className="text-lg font-semibold text-ink">待验收队列</h1>
+          <p className="text-xs text-ink-muted">点击照片可全屏放大查看细节</p>
+        </div>
+        <span className="rounded-full bg-blush/70 px-3 py-1 text-xs font-semibold tabular-nums text-ink">
+          {pendingReviewTasks.length} 项待看
+        </span>
+      </div>
+
+      {feedback ? (
+        <div
+          role="status"
+          className="paper-card flex items-center justify-between gap-2 border-mint-deep/60 bg-mint/35 px-4 py-3 text-xs text-ink"
+        >
+          <span className="flex items-center gap-2">
+            <CheckCircle2 className="h-4 w-4 shrink-0 text-mint-deep" />
+            <span>{feedback}</span>
+          </span>
+          <button
+            type="button"
+            aria-label="关闭提示"
+            onClick={() => setFeedback(null)}
+            className="inline-flex h-7 w-7 items-center justify-center rounded-full text-ink-muted"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      ) : null}
+
+      {error ? (
+        <div
+          role="alert"
+          className="paper-card flex items-center justify-between gap-3 border-amber-soft-deep/70 bg-amber-soft/45 px-4 py-3 text-xs text-ink"
+        >
+          <span>{error}</span>
+          <button
+            type="button"
+            onClick={() => void loadTasks(false)}
+            className="inline-flex min-h-[44px] items-center gap-1 rounded-full border border-line bg-paper px-3 text-xs font-medium text-ink"
+          >
+            <RefreshCw className="h-3.5 w-3.5" />
+            <span>重试</span>
+          </button>
+        </div>
+      ) : null}
+
+      {pendingReviewTasks.length === 0 ? (
+        <div className="paper-card flex flex-col items-center gap-2 px-6 py-10 text-center">
+          <ClipboardCheck className="h-8 w-8 text-mint-deep" />
+          <p className="text-sm font-medium text-ink">全部验收完成啦</p>
+          <p className="text-xs text-ink-muted">孩子提交新作业或屏幕时长截图后会自动出现在这里</p>
+        </div>
+      ) : (
+        <div className="space-y-3">
+          {pendingReviewTasks.map((task) => {
+            const isBusy = busyTaskId === task.id;
+            const reworkOpen = reworkOpenId === task.id;
+            const reasonInputId = `${reasonPrefix}-${task.id}`;
+            const reworkError = reworkErrors[task.id];
+
+            return (
+              <article
+                key={task.id}
+                data-testid={`review-card-${task.id}`}
+                className="paper-card space-y-3.5 p-4"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <h2 className="text-base font-semibold text-ink">{task.title}</h2>
+                      <span className="rounded-full bg-lavender/60 px-2 py-0.5 text-[11px] font-medium text-ink">
+                        {VERIFICATION_LABELS[task.verificationType]}
+                      </span>
+                    </div>
+                    <p className="text-xs tabular-nums text-ink-muted">
+                      提交于 {task.submittedAt ? formatShanghaiHhmm(task.submittedAt) : '--:--'} ·
+                      已预发 {task.precreditedBaseBeads} 基础豆 / {task.precreditedRareBeads} 闪光豆
+                    </p>
+                  </div>
+                </div>
+
+                {task.submittedNote ? (
+                  <p className="rounded-xl bg-cream/80 px-3 py-2 text-xs leading-relaxed text-ink">
+                    孩子留言：{task.submittedNote}
+                  </p>
+                ) : null}
+
+                {task.submittedImageUrl ? (
+                  <button
+                    type="button"
+                    aria-label={`放大查看 ${task.title} 照片`}
+                    onClick={() =>
+                      setLightbox({
+                        src: task.submittedImageUrl!,
+                        alt: `${task.title} 提交照片`,
+                      })
+                    }
+                    className="group relative block w-full overflow-hidden rounded-2xl border border-line bg-cream-deep"
+                  >
+                    <img
+                      src={task.submittedImageUrl}
+                      alt={`${task.title} 提交照片`}
+                      className="max-h-72 w-full object-contain"
+                    />
+                    <span className="absolute right-2.5 bottom-2.5 inline-flex items-center gap-1 rounded-full bg-ink/65 px-2.5 py-1 text-[11px] text-paper">
+                      <ZoomIn className="h-3.5 w-3.5" />
+                      <span>点击放大</span>
+                    </span>
+                  </button>
+                ) : null}
+
+                <div className="flex flex-col gap-2">
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    onClick={() => void handleApprove(task, true)}
+                    className="inline-flex min-h-[46px] w-full items-center justify-center gap-1.5 rounded-full bg-mint px-4 text-sm font-semibold text-ink transition hover:bg-mint-deep/60 disabled:opacity-50"
+                  >
+                    {isBusy ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <Sparkles className="h-4 w-4" />
+                    )}
+                    <span>验收通过并点赞 (+1 闪光豆)</span>
+                  </button>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => void handleApprove(task, false)}
+                      className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-full border border-line bg-paper px-3 text-xs font-medium text-ink transition hover:bg-cream-deep disabled:opacity-50"
+                    >
+                      <CheckCircle2 className="h-4 w-4 text-mint-deep" />
+                      <span>仅验收通过</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => {
+                        setReworkOpenId((prev) => (prev === task.id ? null : task.id));
+                        setReworkErrors((prev) => {
+                          const next = { ...prev };
+                          delete next[task.id];
+                          return next;
+                        });
+                      }}
+                      className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-full border border-amber-soft-deep/60 bg-amber-soft/35 px-3 text-xs font-medium text-ink transition hover:bg-amber-soft/65 disabled:opacity-50"
+                    >
+                      <RotateCcw className="h-4 w-4 text-amber-soft-deep" />
+                      <span>退回重做</span>
+                    </button>
+                  </div>
+                </div>
+
+                {reworkOpen ? (
+                  <div className="space-y-2.5 rounded-2xl border border-amber-soft-deep/50 bg-amber-soft/25 p-3">
+                    <label htmlFor={reasonInputId} className="block text-xs font-medium text-ink">
+                      退回原因
+                    </label>
+                    <textarea
+                      id={reasonInputId}
+                      rows={2}
+                      maxLength={160}
+                      value={reworkReasons[task.id] ?? ''}
+                      onChange={(e) => {
+                        setReworkReasons((prev) => ({ ...prev, [task.id]: e.target.value }));
+                        if (reworkError) {
+                          setReworkErrors((prev) => {
+                            const next = { ...prev };
+                            delete next[task.id];
+                            return next;
+                          });
+                        }
+                      }}
+                      placeholder="例如：第 3 页还差两道应用题"
+                      className="w-full resize-none rounded-xl border border-line bg-paper px-3 py-2 text-xs text-ink placeholder:text-ink-muted/70 focus:border-amber-soft-deep focus:outline-none"
+                    />
+                    {reworkError ? (
+                      <p role="alert" className="text-xs font-medium text-ink">
+                        {reworkError}
+                      </p>
+                    ) : null}
+                    <div className="flex justify-end gap-2">
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => setReworkOpenId(null)}
+                        className="inline-flex min-h-[44px] items-center rounded-full border border-line bg-paper px-4 text-xs text-ink-muted"
+                      >
+                        取消
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => void handleConfirmRework(task)}
+                        className="inline-flex min-h-[44px] items-center rounded-full bg-amber-soft px-4 text-xs font-semibold text-ink hover:bg-amber-soft-deep/55 disabled:opacity-50"
+                      >
+                        确认退回
+                      </button>
+                    </div>
+                  </div>
+                ) : null}
+              </article>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Collapsible Completed / Habit Check-in Records */}
+      <section className="paper-card overflow-hidden">
+        <button
+          type="button"
+          aria-expanded={completedOpen}
+          onClick={() => setCompletedOpen((prev) => !prev)}
+          className="flex min-h-[52px] w-full items-center justify-between px-4 text-left text-sm font-semibold text-ink"
+        >
+          <span>今日已验收 / 习惯打卡记录（{completedTodayTasks.length}）</span>
+          {completedOpen ? (
+            <ChevronUp className="h-4 w-4 text-ink-muted" />
+          ) : (
+            <ChevronDown className="h-4 w-4 text-ink-muted" />
+          )}
+        </button>
+
+        {completedOpen ? (
+          <div className="space-y-3 border-t border-line/70 p-4">
+            {completedTodayTasks.length === 0 ? (
+              <p className="py-2 text-center text-xs text-ink-muted">今天还没有已完成记录</p>
+            ) : (
+              completedTodayTasks.map((task) => (
+                <div
+                  key={task.id}
+                  className="space-y-2 rounded-2xl border border-line/80 bg-cream/55 p-3"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-sm font-medium text-ink">{task.title}</span>
+                        <span className="rounded-full bg-mint/65 px-2 py-0.5 text-[11px] text-ink">
+                          {VERIFICATION_LABELS[task.verificationType]}
+                        </span>
+                      </div>
+                      {task.approvedAt ? (
+                        <p className="mt-0.5 text-[11px] tabular-nums text-ink-muted">
+                          完成于 {formatShanghaiHhmm(task.approvedAt)}
+                        </p>
+                      ) : null}
+                    </div>
+                    <button
+                      type="button"
+                      disabled={busyTaskId === task.id}
+                      onClick={() => void handlePraiseCompleted(task)}
+                      className="inline-flex min-h-[44px] shrink-0 items-center gap-1 rounded-full border border-blush-deep/50 bg-paper px-3 text-xs font-medium text-ink"
+                    >
+                      <Heart className="h-3.5 w-3.5 text-blush-deep" />
+                      <span>赞赏</span>
+                    </button>
+                  </div>
+
+                  {task.submittedNote ? (
+                    <p className="text-xs leading-relaxed text-ink-muted">{task.submittedNote}</p>
+                  ) : null}
+
+                  {task.submittedImageUrl ? (
+                    <button
+                      type="button"
+                      aria-label={`放大查看 ${task.title} 记录照片`}
+                      onClick={() =>
+                        setLightbox({
+                          src: task.submittedImageUrl!,
+                          alt: `${task.title} 记录照片`,
+                        })
+                      }
+                      className="block overflow-hidden rounded-xl border border-line bg-paper"
+                    >
+                      <img
+                        src={task.submittedImageUrl}
+                        alt={`${task.title} 记录照片`}
+                        className="h-32 w-auto object-cover"
+                      />
+                    </button>
+                  ) : null}
+                </div>
+              ))
+            )}
+          </div>
+        ) : null}
+      </section>
+
+      {lightbox ? (
+        <PhotoLightbox
+          src={lightbox.src}
+          alt={lightbox.alt}
+          onClose={() => setLightbox(null)}
+        />
+      ) : null}
+    </div>
+  );
+}

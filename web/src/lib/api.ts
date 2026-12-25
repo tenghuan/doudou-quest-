@@ -153,6 +153,46 @@ export interface ParentLoginResponse {
   deviceLabel: string;
 }
 
+export const PARENT_TOKEN_STORAGE_KEY = 'doudou_parent_token';
+
+export function getParentToken(): string | null {
+  if (typeof window === 'undefined') {
+    return null;
+  }
+  try {
+    const raw = window.localStorage.getItem(PARENT_TOKEN_STORAGE_KEY);
+    if (!raw) {
+      return null;
+    }
+    const trimmed = raw.trim();
+    return trimmed ? trimmed : null;
+  } catch {
+    return null;
+  }
+}
+
+export function setParentToken(token: string): void {
+  if (typeof window === 'undefined') {
+    return;
+  }
+  try {
+    window.localStorage.setItem(PARENT_TOKEN_STORAGE_KEY, token);
+  } catch {
+    // ignore storage quota or private mode errors
+  }
+}
+
+export function clearParentToken(): void {
+  if (typeof window === 'undefined') {
+    return;
+  }
+  try {
+    window.localStorage.removeItem(PARENT_TOKEN_STORAGE_KEY);
+  } catch {
+    // ignore storage errors
+  }
+}
+
 export class ApiError extends Error {
   readonly status: number;
 
@@ -298,6 +338,13 @@ export const api = {
     }),
   parentCheck: (token: string) =>
     requestJson<{ ok: true; deviceLabel: string }>('/api/auth/parent-check', {}, token),
+  checkParentAuth: (token?: string) => {
+    const resolved = token ?? getParentToken();
+    if (!resolved) {
+      return Promise.reject(new ApiError(401, '需要家长口令验证'));
+    }
+    return api.parentCheck(resolved);
+  },
   getAuthMe: (token?: string) =>
     requestJson<{ authenticated: boolean; deviceLabel?: string }>('/api/auth/me', {}, token),
 

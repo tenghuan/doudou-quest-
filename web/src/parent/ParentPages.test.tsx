@@ -1,0 +1,693 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import type {
+  BeadWalletDTO,
+  LiveStatusDTO,
+  RealtimeEvent,
+  TaskInstanceDTO,
+  TaskTemplateDTO,
+  WishDTO,
+} from '@doudou/shared';
+import { api, PARENT_TOKEN_STORAGE_KEY } from '../lib/api';
+import { LiveDashboardPage } from './LiveDashboardPage';
+import { ParentAuthGate } from './ParentAuthGate';
+import { ParentLayout } from './ParentLayout';
+import { ParentWishPage } from './ParentWishPage';
+import { ReviewQueuePage } from './ReviewQueuePage';
+import { TaskManagePage } from './TaskManagePage';
+
+const wsAnyHandlers = new Set<(event: RealtimeEvent) => void>();
+const mockWsClose = vi.fn();
+const mockCreateWsClient = vi.fn(() => ({
+  on: () => () => {},
+  onAny: (handler: (event: RealtimeEvent) => void) => {
+    wsAnyHandlers.add(handler);
+    return () => wsAnyHandlers.delete(handler);
+  },
+  onStateChange: () => () => {},
+  getState: () => 'open' as const,
+  close: mockWsClose,
+}));
+
+vi.mock('../lib/wsClient', () => ({
+  createWsClient: (...args: unknown[]) => (mockCreateWsClient as (...a: unknown[]) => unknown)(...args),
+}));
+
+function emitWsEvent(event: RealtimeEvent) {
+  wsAnyHandlers.forEach((fn) => fn(event));
+}
+
+function makeWallet(overrides: Partial<BeadWalletDTO> = {}): BeadWalletDTO {
+  return {
+    totalBaseBeadsEarned: 10,
+    totalRareBeadsEarned: 3,
+    placedBaseBeads: 0,
+    placedRareBeads: 0,
+    availableBaseBeads: 10,
+    availableRareBeads: 3,
+    totalWishPointsEarned: 20,
+    spentWishPoints: 0,
+    rolledBackWishPoints: 0,
+    wishPointsBalance: 20,
+    ...overrides,
+  };
+}
+
+function makeTask(overrides: Partial<TaskInstanceDTO> = {}): TaskInstanceDTO {
+  return {
+    id: 'task-1',
+    templateId: 'tpl-1',
+    scheduledDate: '2026-12-25',
+    title: '数学同步练习册',
+    verificationType: 'quality_review',
+    focusMode: 'desktop_companion',
+    timingSemantic: 'deliverable',
+    estimatedMinutes: 30,
+    baseBeads: 4,
+    graceMinutes: 10,
+    plannedStartAt: '2026-12-25T16:30:00+08:00',
+    latestDeadlineAt: '2026-12-25T20:00:00+08:00',
+    sortOrder: 0,
+    status: 'pending',
+    onTimeBonusEligible: true,
+    onTimeRareBeads: 2,
+    unbrokenFocus: true,
+    bufferUsed: false,
+    bufferExpiresAt: null,
+    submittedImageUrl: null,
+    submittedNote: null,
+    submittedAt: null,
+    approvedAt: null,
+    reworkReason: null,
+    precreditedBaseBeads: 0,
+    precreditedRareBeads: 0,
+    precreditedWishPoints: 0,
+    rolledBackWishPoints: 0,
+    createdAt: '2026-12-25T00:00:00+08:00',
+    updatedAt: '2026-12-25T00:00:00+08:00',
+    ...overrides,
+  };
+}
+
+function makeTemplate(overrides: Partial<TaskTemplateDTO> = {}): TaskTemplateDTO {
+  return {
+    id: 'tpl-1',
+    title: '英语听力 15 分钟',
+    verificationType: 'habit_checkin',
+    focusMode: 'offscreen_timer',
+    timingSemantic: 'duration_target',
+    estimatedMinutes: 15,
+    baseBeads: 3,
+    graceMinutes: 10,
+    suggestedStartHhmm: '18:00',
+    latestDeadlineHhmm: '20:30',
+    isDailyRepeat: true,
+    active: true,
+    sortOrder: 0,
+    createdAt: '2026-12-20T00:00:00+08:00',
+    ...overrides,
+  };
+}
+
+function makeWish(overrides: Partial<WishDTO> = {}): WishDTO {
+  return {
+    id: 'wish-1',
+    title: '奶油风贴纸套装',
+    note: '想要淡紫色小熊系列',
+    imageUrl: null,
+    status: 'pending_review',
+    costPoints: null,
+    parentNote: null,
+    isPinned: false,
+    createdAt: '2026-12-25T10:00:00+08:00',
+    reviewedAt: null,
+    redeemedAt: null,
+    fulfilledAt: null,
+    ...overrides,
+  };
+}
+
+function makeLiveStatus(overrides: Partial<LiveStatusDTO> = {}): LiveStatusDTO {
+  return {
+    updatedAt: '2026-12-25T16:40:00+08:00',
+    state: 'idle',
+    activeTask: null,
+    elapsedSeconds: 0,
+    pendingReviewCount: 0,
+    reworkCount: 0,
+    completedTodayCount: 1,
+    totalTodayCount: 3,
+    pendingWishCount: 0,
+    redeemRequestCount: 0,
+    ...overrides,
+  };
+}
+
+function renderParentApp(initialEntry = '/parent') {
+  return render(
+    <MemoryRouter initialEntries={[initialEntry]}>
+      <Routes>
+        <Route path="/parent" element={<ParentAuthGate />}>
+          <Route element={<ParentLayout />}>
+            <Route index element={<LiveDashboardPage />} />
+            <Route path="review" element={<ReviewQueuePage />} />
+            <Route path="tasks" element={<TaskManagePage />} />
+            <Route path="wishes" element={<ParentWishPage />} />
+          </Route>
+        </Route>
+        <Route path="/child" element={<div data-testid="child-home">孩子端</div>} />
+      </Routes>
+    </MemoryRouter>,
+  );
+}
+
+describe('Parent UI workflows', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.setSystemTime(new Date('2026-12-25T16:40:00+08:00'));
+    window.localStorage.clear();
+    delete window.AndroidParentBridge;
+    wsAnyHandlers.clear();
+    mockWsClose.mockClear();
+    mockCreateWsClient.mockClear();
+
+    vi.spyOn(api, 'getLiveStatus').mockResolvedValue(makeLiveStatus());
+    vi.spyOn(api, 'getTodayTasks').mockResolvedValue({
+      date: '2026-12-25',
+      tasks: [],
+      reworkTasks: [],
+    });
+    vi.spyOn(api, 'listTemplates').mockResolvedValue([]);
+    vi.spyOn(api, 'getWishes').mockResolvedValue({
+      wishes: [],
+      pinnedWish: null,
+      wishPoints: 20,
+    });
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    window.localStorage.clear();
+    delete window.AndroidParentBridge;
+  });
+
+  it('blocks parent routes behind PIN gate, persists token, notifies AndroidParentBridge on login and logout', async () => {
+    const onAuthToken = vi.fn();
+    const onLogout = vi.fn();
+    window.AndroidParentBridge = { onAuthToken, onLogout };
+
+    const loginSpy = vi
+      .spyOn(api, 'parentLogin')
+      .mockRejectedValueOnce(new Error('家长口令不正确'))
+      .mockResolvedValueOnce({ token: 'tok-fresh-123', deviceLabel: '家长小米手机' });
+
+    renderParentApp('/parent');
+
+    // Should render PIN gate and not connect parent WebSocket yet
+    const pinInput = await screen.findByLabelText('家长口令');
+    expect(mockCreateWsClient).not.toHaveBeenCalled();
+
+    // Wrong PIN shows friendly error
+    fireEvent.change(pinInput, { target: { value: '0000' } });
+    fireEvent.click(screen.getByRole('button', { name: '解锁家长端' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('家长口令不正确');
+    expect(onAuthToken).not.toHaveBeenCalled();
+
+    // Valid PIN persists token, calls AndroidParentBridge.onAuthToken, connects WS
+    fireEvent.change(pinInput, { target: { value: '2026' } });
+    fireEvent.click(screen.getByRole('button', { name: '解锁家长端' }));
+
+    await waitFor(() => {
+      expect(loginSpy).toHaveBeenLastCalledWith('2026', '家长小米手机');
+    });
+    expect(window.localStorage.getItem(PARENT_TOKEN_STORAGE_KEY)).toBe('tok-fresh-123');
+    expect(onAuthToken).toHaveBeenCalledWith('tok-fresh-123');
+    expect(await screen.findByText('当前空闲')).toBeInTheDocument();
+    expect(mockCreateWsClient).toHaveBeenCalledWith('parent', 'tok-fresh-123');
+
+    // Logout clears stored token and notifies AndroidParentBridge.onLogout
+    fireEvent.click(screen.getByRole('button', { name: '退出' }));
+    expect(window.localStorage.getItem(PARENT_TOKEN_STORAGE_KEY)).toBeNull();
+    expect(onLogout).toHaveBeenCalledTimes(1);
+    expect(await screen.findByLabelText('家长口令')).toBeInTheDocument();
+  });
+
+  it('validates persisted token on mount and notifies AndroidParentBridge.onAuthToken automatically', async () => {
+    const onAuthToken = vi.fn();
+    window.AndroidParentBridge = { onAuthToken };
+    window.localStorage.setItem(PARENT_TOKEN_STORAGE_KEY, 'tok-saved-456');
+
+    const checkSpy = vi
+      .spyOn(api, 'checkParentAuth')
+      .mockResolvedValue({ ok: true, deviceLabel: '爸爸小米手机' });
+
+    renderParentApp('/parent');
+
+    await waitFor(() => {
+      expect(checkSpy).toHaveBeenCalledTimes(1);
+    });
+    expect(onAuthToken).toHaveBeenCalledWith('tok-saved-456');
+    expect(await screen.findByText('当前空闲')).toBeInTheDocument();
+    expect(mockCreateWsClient).toHaveBeenCalledWith('parent', 'tok-saved-456');
+  });
+
+  it('LiveDashboardPage displays live focusing/buffer status, sends 1-tap praise with stable praiseId, nudges, and reschedules', async () => {
+    window.localStorage.setItem(PARENT_TOKEN_STORAGE_KEY, 'tok-parent');
+    vi.spyOn(api, 'checkParentAuth').mockResolvedValue({ ok: true, deviceLabel: '家长小米手机' });
+
+    const focusTask = makeTask({
+      id: 't-focus',
+      title: '数学同步练习册',
+      status: 'focusing',
+      plannedStartAt: '2026-12-25T16:30:00+08:00',
+      latestDeadlineAt: '2026-12-25T20:00:00+08:00',
+    });
+    const pendingTask = makeTask({
+      id: 't-pending',
+      title: '跳绳 10 分钟',
+      status: 'pending',
+      plannedStartAt: '2026-12-25T17:30:00+08:00',
+      latestDeadlineAt: '2026-12-25T21:00:00+08:00',
+      sortOrder: 1,
+    });
+    const reworkTask = makeTask({
+      id: 't-rework',
+      scheduledDate: '2026-12-24',
+      title: '语文生字订正',
+      status: 'rework_required',
+      reworkReason: '第 2 行再拍清晰点',
+    });
+
+    vi.spyOn(api, 'getLiveStatus').mockResolvedValue(
+      makeLiveStatus({
+        state: 'focusing',
+        activeTask: focusTask,
+        elapsedSeconds: 480, // 8 minutes
+        pendingReviewCount: 2,
+        reworkCount: 1,
+        completedTodayCount: 1,
+        totalTodayCount: 3,
+        pendingWishCount: 1,
+        redeemRequestCount: 1,
+      }),
+    );
+    vi.spyOn(api, 'getTodayTasks').mockResolvedValue({
+      date: '2026-12-25',
+      tasks: [focusTask, pendingTask],
+      reworkTasks: [reworkTask],
+    });
+
+    const praiseSpy = vi.spyOn(api, 'praiseTask').mockResolvedValue({
+      task: focusTask,
+      praiseGranted: true,
+      message: '专注力在线👍',
+      wallet: makeWallet({ availableRareBeads: 4 }),
+    });
+    const nudgeSpy = vi.spyOn(api, 'nudgeTask').mockResolvedValue({
+      task: pendingTask,
+      message: '到点啦，准备收尾开动吧~',
+    });
+    const rescheduleSpy = vi.spyOn(api, 'parentRescheduleTask').mockResolvedValue({
+      ...pendingTask,
+      plannedStartAt: '2026-12-25T18:30:00+08:00',
+      latestDeadlineAt: '2026-12-25T21:30:00+08:00',
+      onTimeBonusEligible: true,
+    });
+
+    renderParentApp('/parent');
+
+    // Live status headline & summary counts
+    expect(await screen.findByText(/正在专注：数学同步练习册/)).toBeInTheDocument();
+    expect(screen.getByText(/已进行 8 分钟/)).toBeInTheDocument();
+    expect(screen.getByText(/今日已完成 1 \/ 3 项/)).toBeInTheDocument();
+    expect(screen.getByText(/待补充作业 1 项/)).toBeInTheDocument();
+
+    // Navigation badge counts: 待验收 (2), 心愿审批 (1+1=2)
+    const nav = screen.getByRole('navigation', { name: '家长端导航' });
+    expect(within(nav).getByRole('link', { name: /待验收.*2/ })).toBeInTheDocument();
+    expect(within(nav).getByRole('link', { name: /心愿审批.*2/ })).toBeInTheDocument();
+
+    // 1-tap preset praise chip sends stable praiseId
+    fireEvent.click(screen.getByRole('button', { name: '专注力在线👍' }));
+    await waitFor(() => {
+      expect(praiseSpy).toHaveBeenCalledTimes(1);
+    });
+    const [praiseToken, praisedId, praisePayload] = praiseSpy.mock.calls[0];
+    expect(praiseToken).toBe('tok-parent');
+    expect(praisedId).toBe('t-focus');
+    expect(praisePayload).toBeDefined();
+    expect(praisePayload?.message).toBe('专注力在线👍');
+    expect(typeof praisePayload?.praiseId).toBe('string');
+    expect((praisePayload?.praiseId ?? '').length).toBeGreaterThan(4);
+
+    // Gentle nudge on pending task
+    const pendingCard = screen.getByTestId('parent-task-t-pending');
+    fireEvent.click(within(pendingCard).getByRole('button', { name: '轻戳提醒' }));
+    fireEvent.click(await screen.findByRole('button', { name: '到点啦，准备收尾开动吧~' }));
+    await waitFor(() => {
+      expect(nudgeSpy).toHaveBeenCalledWith('tok-parent', 't-pending', '到点啦，准备收尾开动吧~');
+    });
+
+    // Parent reschedule preserving on-time bonus
+    fireEvent.click(within(pendingCard).getByRole('button', { name: '顺延/改时间' }));
+    const dialog = screen.getByRole('dialog', { name: /顺延 \/ 调整时间/ });
+    fireEvent.change(within(dialog).getByLabelText('新的计划开始时间'), {
+      target: { value: '18:30' },
+    });
+    fireEvent.change(within(dialog).getByLabelText('新的最晚截止时间'), {
+      target: { value: '21:30' },
+    });
+    fireEvent.click(within(dialog).getByRole('button', { name: '确认调整' }));
+    await waitFor(() => {
+      expect(rescheduleSpy).toHaveBeenCalledWith('tok-parent', 't-pending', {
+        plannedStartAt: '2026-12-25T18:30:00+08:00',
+        latestDeadlineAt: '2026-12-25T21:30:00+08:00',
+        resetBonusEligible: true,
+      });
+    });
+
+    // WS state_snapshot switches live status card to 3-min buffer
+    act(() => {
+      emitWsEvent({
+        type: 'state_snapshot',
+        timestamp: '2026-12-25T16:41:00+08:00',
+        payload: makeLiveStatus({
+          state: 'buffer_active',
+          activeTask: {
+            ...pendingTask,
+            status: 'buffer_active',
+            bufferExpiresAt: '2026-12-25T16:44:00+08:00',
+          },
+          elapsedSeconds: 0,
+        }) as unknown as Record<string, unknown>,
+      });
+    });
+    expect(await screen.findByText(/已启用 3 分钟收尾缓冲/)).toBeInTheDocument();
+  });
+
+  it('ReviewQueuePage lets parent zoom photo, approve with bonus praise bead, approve only, or reject to rework with required reason', async () => {
+    window.localStorage.setItem(PARENT_TOKEN_STORAGE_KEY, 'tok-parent');
+    vi.spyOn(api, 'checkParentAuth').mockResolvedValue({ ok: true, deviceLabel: '家长小米手机' });
+
+    const hwTask = makeTask({
+      id: 't-hw',
+      title: '数学应用题练习',
+      verificationType: 'quality_review',
+      status: 'submitted_precredited',
+      submittedImageUrl: '/uploads/hw-1.jpg',
+      submittedNote: '第 1 到 3 页都写完啦',
+      submittedAt: '2026-12-25T16:30:00+08:00',
+      precreditedBaseBeads: 4,
+      precreditedRareBeads: 2,
+      precreditedWishPoints: 6,
+    });
+    const screenTask = makeTask({
+      id: 't-screen',
+      title: '晚间屏幕时长截图',
+      verificationType: 'screen_time_screenshot',
+      status: 'submitted_precredited',
+      submittedImageUrl: '/uploads/screen-1.jpg',
+      submittedAt: '2026-12-25T20:10:00+08:00',
+    });
+    const habitDone = makeTask({
+      id: 't-habit-done',
+      title: '每日阅读 20 分钟',
+      verificationType: 'habit_checkin',
+      status: 'completed',
+      submittedNote: '读了《小王子》第三章',
+      submittedImageUrl: '/uploads/book-1.jpg',
+      approvedAt: '2026-12-25T15:50:00+08:00',
+    });
+
+    vi.spyOn(api, 'getTodayTasks').mockResolvedValue({
+      date: '2026-12-25',
+      tasks: [hwTask, screenTask, habitDone],
+      reworkTasks: [],
+    });
+
+    const approveSpy = vi.spyOn(api, 'approveTask').mockResolvedValue({
+      task: { ...hwTask, status: 'completed' },
+      restoredWishPoints: 0,
+      praiseGranted: true,
+      wallet: makeWallet(),
+    });
+    const reworkSpy = vi.spyOn(api, 'reworkTask').mockResolvedValue({
+      task: { ...screenTask, status: 'rework_required', reworkReason: '请截取包含今日总时长的完整页面' },
+      rolledBackWishPoints: 4,
+      wallet: makeWallet(),
+    });
+
+    renderParentApp('/parent/review');
+
+    const hwCard = await screen.findByTestId('review-card-t-hw');
+    expect(within(hwCard).getByText('数学应用题练习')).toBeInTheDocument();
+
+    // Tap photo thumbnail -> opens full-screen lightbox
+    fireEvent.click(within(hwCard).getByRole('button', { name: /放大查看.*数学应用题练习/ }));
+    const lightbox = screen.getByRole('dialog', { name: '照片放大查看' });
+    expect(within(lightbox).getByRole('img')).toHaveAttribute('src', '/uploads/hw-1.jpg');
+    fireEvent.click(within(lightbox).getByRole('button', { name: '关闭预览' }));
+    expect(screen.queryByRole('dialog', { name: '照片放大查看' })).not.toBeInTheDocument();
+
+    // Reject to rework requires non-empty reason
+    const screenCard = screen.getByTestId('review-card-t-screen');
+    fireEvent.click(within(screenCard).getByRole('button', { name: '退回重做' }));
+    fireEvent.click(within(screenCard).getByRole('button', { name: '确认退回' }));
+    expect(within(screenCard).getByRole('alert')).toHaveTextContent(/退回原因/);
+    expect(reworkSpy).not.toHaveBeenCalled();
+
+    fireEvent.change(within(screenCard).getByLabelText('退回原因'), {
+      target: { value: '请截取包含今日总时长的完整页面' },
+    });
+    fireEvent.click(within(screenCard).getByRole('button', { name: '确认退回' }));
+    await waitFor(() => {
+      expect(reworkSpy).toHaveBeenCalledWith(
+        'tok-parent',
+        't-screen',
+        '请截取包含今日总时长的完整页面',
+      );
+    });
+
+    // Approve homework with bonus praise bead
+    fireEvent.click(within(hwCard).getByRole('button', { name: '验收通过并点赞 (+1 闪光豆)' }));
+    await waitFor(() => {
+      expect(approveSpy).toHaveBeenCalledWith(
+        'tok-parent',
+        't-hw',
+        expect.objectContaining({ praise: true }),
+      );
+    });
+
+    // Collapsible completed habit records section
+    fireEvent.click(screen.getByRole('button', { name: /今日已验收 \/ 习惯打卡记录/ }));
+    expect(await screen.findByText('每日阅读 20 分钟')).toBeInTheDocument();
+    expect(screen.getByText('读了《小王子》第三章')).toBeInTheDocument();
+  });
+
+  it('TaskManagePage supports creating ad-hoc tasks, daily templates, toggling active, and deleting templates', async () => {
+    window.localStorage.setItem(PARENT_TOKEN_STORAGE_KEY, 'tok-parent');
+    vi.spyOn(api, 'checkParentAuth').mockResolvedValue({ ok: true, deviceLabel: '家长小米手机' });
+
+    const existingTpl = makeTemplate();
+    vi.spyOn(api, 'listTemplates').mockResolvedValue([existingTpl]);
+
+    const createAdhocSpy = vi.spyOn(api, 'createAdhocTask').mockResolvedValue(
+      makeTask({ id: 'adhoc-1', title: '整理书包' }),
+    );
+    const createTemplateSpy = vi.spyOn(api, 'createTemplate').mockResolvedValue(
+      makeTemplate({ id: 'tpl-2', title: '晚间练字 20 分钟' }),
+    );
+    const toggleSpy = vi.spyOn(api, 'toggleTemplate').mockResolvedValue({
+      ...existingTpl,
+      active: false,
+    });
+    const deleteSpy = vi.spyOn(api, 'deleteTemplate').mockResolvedValue({
+      deleted: true,
+      id: 'tpl-1',
+    });
+
+    renderParentApp('/parent/tasks');
+
+    expect(await screen.findByText('英语听力 15 分钟')).toBeInTheDocument();
+
+    // Open create modal -> create ad-hoc task
+    fireEvent.click(screen.getByRole('button', { name: /\+ 派发任务/ }));
+    const dialog = screen.getByRole('dialog', { name: '派发任务' });
+    fireEvent.change(within(dialog).getByLabelText('任务标题'), { target: { value: '整理书包' } });
+    fireEvent.change(within(dialog).getByLabelText('验收方式'), {
+      target: { value: 'habit_checkin' },
+    });
+    fireEvent.change(within(dialog).getByLabelText('预计时长（分钟）'), {
+      target: { value: '10' },
+    });
+    fireEvent.change(within(dialog).getByLabelText('基础豆数'), { target: { value: '2' } });
+    fireEvent.change(within(dialog).getByLabelText('最晚截止时间'), { target: { value: '21:00' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: '确认派发' }));
+
+    await waitFor(() => {
+      expect(createAdhocSpy).toHaveBeenCalledWith(
+        'tok-parent',
+        expect.objectContaining({
+          title: '整理书包',
+          verificationType: 'habit_checkin',
+          focusMode: 'offscreen_timer',
+          timingSemantic: 'duration_target',
+          estimatedMinutes: 10,
+          baseBeads: 2,
+          latestDeadlineHhmm: '21:00',
+        }),
+      );
+    });
+
+    // Open create modal -> toggle to daily template -> create template
+    fireEvent.click(screen.getByRole('button', { name: /\+ 派发任务/ }));
+    const tplDialog = screen.getByRole('dialog', { name: '派发任务' });
+    fireEvent.click(within(tplDialog).getByRole('button', { name: '每日重复模板' }));
+    fireEvent.change(within(tplDialog).getByLabelText('任务标题'), {
+      target: { value: '晚间练字 20 分钟' },
+    });
+    fireEvent.change(within(tplDialog).getByLabelText(/开始时间/), {
+      target: { value: '19:00' },
+    });
+    fireEvent.change(within(tplDialog).getByLabelText('最晚截止时间'), {
+      target: { value: '21:00' },
+    });
+    fireEvent.click(within(tplDialog).getByRole('button', { name: '保存每日模板' }));
+
+    await waitFor(() => {
+      expect(createTemplateSpy).toHaveBeenCalledWith(
+        'tok-parent',
+        expect.objectContaining({
+          title: '晚间练字 20 分钟',
+          verificationType: 'quality_review',
+          focusMode: 'desktop_companion',
+          timingSemantic: 'deliverable',
+          suggestedStartHhmm: '19:00',
+          latestDeadlineHhmm: '21:00',
+          isDailyRepeat: true,
+        }),
+      );
+    });
+
+    // Toggle template off
+    const tplCard = screen.getByTestId('template-card-tpl-1');
+    fireEvent.click(within(tplCard).getByRole('switch'));
+    await waitFor(() => {
+      expect(toggleSpy).toHaveBeenCalledWith('tok-parent', 'tpl-1', false);
+    });
+
+    // Delete template with confirmation
+    fireEvent.click(within(tplCard).getByRole('button', { name: '删除' }));
+    const confirmDialog = screen.getByRole('dialog', { name: '确认删除模板' });
+    fireEvent.click(within(confirmDialog).getByRole('button', { name: '确认删除' }));
+    await waitFor(() => {
+      expect(deleteSpy).toHaveBeenCalledWith('tok-parent', 'tpl-1');
+    });
+  });
+
+  it('ParentWishPage lets parent price & approve a child wish, return with required note, and mark a redeem request fulfilled', async () => {
+    window.localStorage.setItem(PARENT_TOKEN_STORAGE_KEY, 'tok-parent');
+    vi.spyOn(api, 'checkParentAuth').mockResolvedValue({ ok: true, deviceLabel: '家长小米手机' });
+
+    const pendingWish = makeWish({
+      id: 'w-pending',
+      title: '淡紫色贴纸手账本',
+      note: '期末考试后想要',
+      imageUrl: '/uploads/wish-1.jpg',
+      status: 'pending_review',
+    });
+    const returnWish = makeWish({
+      id: 'w-return',
+      title: '豪华积木大礼盒',
+      status: 'pending_review',
+    });
+    const redeemWish = makeWish({
+      id: 'w-redeem',
+      title: '周末去猫咖玩 1 小时',
+      status: 'redeem_requested',
+      costPoints: 35,
+      redeemedAt: '2026-12-25T12:00:00+08:00',
+    });
+    const fulfilledWish = makeWish({
+      id: 'w-done',
+      title: '草莓味奶茶',
+      status: 'fulfilled',
+      costPoints: 15,
+      fulfilledAt: '2026-12-24T18:00:00+08:00',
+    });
+
+    vi.spyOn(api, 'getWishes').mockResolvedValue({
+      wishes: [pendingWish, returnWish, redeemWish, fulfilledWish],
+      pinnedWish: null,
+      wishPoints: 30,
+    });
+
+    const reviewSpy = vi
+      .spyOn(api, 'reviewWish')
+      .mockResolvedValueOnce({
+        ...pendingWish,
+        status: 'approved',
+        costPoints: 45,
+        parentNote: '加油攒积分，考完就兑现',
+      })
+      .mockResolvedValueOnce({
+        ...returnWish,
+        status: 'returned',
+        parentNote: '这个有点大，我们周末一起挑个小号款',
+      });
+    const fulfillSpy = vi.spyOn(api, 'fulfillWish').mockResolvedValue({
+      ...redeemWish,
+      status: 'fulfilled',
+      fulfilledAt: '2026-12-25T16:40:00+08:00',
+    });
+
+    renderParentApp('/parent/wishes');
+
+    // Approve & price pending wish
+    const pendingCard = await screen.findByTestId('parent-wish-w-pending');
+    fireEvent.change(within(pendingCard).getByLabelText('定价（心愿积分）'), {
+      target: { value: '45' },
+    });
+    fireEvent.change(within(pendingCard).getByLabelText('家长留言'), {
+      target: { value: '加油攒积分，考完就兑现' },
+    });
+    fireEvent.click(within(pendingCard).getByRole('button', { name: '审核通过并定价' }));
+
+    await waitFor(() => {
+      expect(reviewSpy).toHaveBeenCalledWith('tok-parent', 'w-pending', {
+        action: 'approve',
+        costPoints: 45,
+        parentNote: '加油攒积分，考完就兑现',
+      });
+    });
+
+    // Return wish requires non-empty parentNote
+    const returnCard = screen.getByTestId('parent-wish-w-return');
+    fireEvent.click(within(returnCard).getByRole('button', { name: '退回商量' }));
+    expect(within(returnCard).getByRole('alert')).toHaveTextContent(/留言/);
+
+    fireEvent.change(within(returnCard).getByLabelText('家长留言'), {
+      target: { value: '这个有点大，我们周末一起挑个小号款' },
+    });
+    fireEvent.click(within(returnCard).getByRole('button', { name: '退回商量' }));
+    await waitFor(() => {
+      expect(reviewSpy).toHaveBeenLastCalledWith('tok-parent', 'w-return', {
+        action: 'return',
+        parentNote: '这个有点大，我们周末一起挑个小号款',
+      });
+    });
+
+    // Fulfill redeem request
+    const redeemCard = screen.getByTestId('parent-wish-w-redeem');
+    fireEvent.click(within(redeemCard).getByRole('button', { name: '确认已线下兑现' }));
+    await waitFor(() => {
+      expect(fulfillSpy).toHaveBeenCalledWith('tok-parent', 'w-redeem');
+    });
+
+    // History item rendered
+    expect(screen.getByText('草莓味奶茶')).toBeInTheDocument();
+  });
+});
