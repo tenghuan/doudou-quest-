@@ -2,65 +2,18 @@ import { BrowserRouter, Link, Navigate, Route, Routes, useParams } from 'react-r
 import {
   CheckSquare,
   ClipboardCheck,
-  Gift,
   HeartHandshake,
   LayoutDashboard,
-  ListTodo,
-  Sparkles,
   Timer,
 } from 'lucide-react';
-import { getPwaCapabilities } from './lib/pwaSupport';
+import { ChildLayout } from './child/ChildLayout';
+import { TodayPlanPage } from './child/TodayPlanPage';
 
-function ChildShell({ title, description }: { title: string; description: string }) {
-  const caps = getPwaCapabilities();
-
+function ChildPlaceholder({ title, description }: { title: string; description: string }) {
   return (
-    <div className="min-h-screen px-4 py-6 sm:px-6">
-      <div className="mx-auto max-w-2xl space-y-5">
-        <header className="flex items-center justify-between">
-          <div>
-            <p className="text-xs tracking-widest text-ink-muted">拼豆计划 · 孩子端</p>
-            <h1 className="mt-1 text-2xl font-semibold text-ink">{title}</h1>
-          </div>
-          <Link
-            to="/parent"
-            className="rounded-full border border-line bg-paper px-3.5 py-1.5 text-xs text-ink-muted transition hover:bg-cream-deep"
-          >
-            家长端
-          </Link>
-        </header>
-
-        <nav className="flex flex-wrap gap-2">
-          <Link
-            to="/child"
-            className="inline-flex items-center gap-1.5 rounded-full bg-blush/70 px-3.5 py-1.5 text-sm text-ink"
-          >
-            <ListTodo className="h-4 w-4" />
-            今日任务
-          </Link>
-          <Link
-            to="/child/beads"
-            className="inline-flex items-center gap-1.5 rounded-full bg-mint/70 px-3.5 py-1.5 text-sm text-ink"
-          >
-            <Sparkles className="h-4 w-4" />
-            拼豆工作台
-          </Link>
-          <Link
-            to="/child/wishes"
-            className="inline-flex items-center gap-1.5 rounded-full bg-lavender/70 px-3.5 py-1.5 text-sm text-ink"
-          >
-            <Gift className="h-4 w-4" />
-            心愿罐
-          </Link>
-        </nav>
-
-        <main className="paper-card p-6 space-y-3">
-          <p className="text-sm leading-relaxed text-ink-muted">{description}</p>
-          <p className="rounded-xl bg-amber-soft/50 px-3.5 py-2.5 text-xs text-ink-muted">
-            {caps.statusHint}
-          </p>
-        </main>
-      </div>
+    <div className="paper-card space-y-2 p-6">
+      <h2 className="text-lg font-semibold text-ink">{title}</h2>
+      <p className="text-sm leading-relaxed text-ink-muted">{description}</p>
     </div>
   );
 }
@@ -68,9 +21,9 @@ function ChildShell({ title, description }: { title: string; description: string
 function FocusPlaceholder() {
   const { taskId } = useParams();
   return (
-    <ChildShell
+    <ChildPlaceholder
       title="专注陪伴"
-      description={`任务 #${taskId ?? ''} 的专注与缓冲计时页面占位（将在任务 7 中接入）。`}
+      description={`任务 #${taskId ?? ''} 的专注与提交页面占位（将在任务 8 中接入）。`}
     />
   );
 }
@@ -137,34 +90,28 @@ export function App() {
     <BrowserRouter>
       <Routes>
         <Route path="/" element={<Navigate to="/child" replace />} />
-        <Route
-          path="/child"
-          element={
-            <ChildShell
-              title="今日手账任务"
-              description="孩子端主视图占位（将在任务 7 中接入今日任务、顺序调整与 3 分钟缓冲）。"
-            />
-          }
-        />
-        <Route path="/child/focus/:taskId" element={<FocusPlaceholder />} />
-        <Route
-          path="/child/beads"
-          element={
-            <ChildShell
-              title="拼豆工作台"
-              description="互动拼豆画板与画廊占位（将在任务 8 中接入）。"
-            />
-          }
-        />
-        <Route
-          path="/child/wishes"
-          element={
-            <ChildShell
-              title="心愿罐"
-              description="许愿、置顶进度与兑换申请占位（将在任务 8 中接入）。"
-            />
-          }
-        />
+        <Route path="/child" element={<ChildLayout />}>
+          <Route index element={<TodayPlanPage />} />
+          <Route path="focus/:taskId" element={<FocusPlaceholder />} />
+          <Route
+            path="beads"
+            element={
+              <ChildPlaceholder
+                title="拼豆画板"
+                description="互动拼豆画板与画廊占位（将在任务 9 中接入）。"
+              />
+            }
+          />
+          <Route
+            path="wishes"
+            element={
+              <ChildPlaceholder
+                title="心愿清单"
+                description="许愿、置顶进度与兑换申请占位（将在任务 9 中接入）。"
+              />
+            }
+          />
+        </Route>
         <Route
           path="/parent"
           element={
