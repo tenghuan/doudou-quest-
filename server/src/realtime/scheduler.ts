@@ -1,5 +1,5 @@
 import type Database from 'better-sqlite3';
-import type { RealtimeEvent } from '@doudou/shared';
+import type { LiveStatusDTO, RealtimeEvent } from '@doudou/shared';
 import type { FocusService } from '../focus/focusService';
 import { getShanghaiDateStr, type TaskRow } from '../tasks/scheduleRules';
 import { mapTaskRow, type TaskService } from '../tasks/taskService';
@@ -16,6 +16,7 @@ export interface SchedulerDeps {
   webPush: WebPushService;
   now?: () => Date;
   onEvent?: (event: RealtimeEvent) => void;
+  getLiveStatus?: (currentNow: Date) => LiveStatusDTO;
   intervalMs?: number;
 }
 
@@ -71,8 +72,7 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
 
   const selectBufferExpiredCandidatesStmt = deps.db.prepare(`
     SELECT * FROM task_instances
-    WHERE scheduled_date = ?
-      AND status = 'buffer_active'
+    WHERE status = 'buffer_active'
       AND buffer_expired_sent_at IS NULL
       AND buffer_expires_at IS NOT NULL
   `);
@@ -84,8 +84,7 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
 
   const selectOffscreenCandidatesStmt = deps.db.prepare(`
     SELECT * FROM task_instances
-    WHERE scheduled_date = ?
-      AND status = 'focusing'
+    WHERE status = 'focusing'
       AND focus_mode = 'offscreen_timer'
       AND offscreen_done_sent_at IS NULL
   `);
@@ -105,6 +104,14 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
       runMidnightRollover(deps.db, deps.taskService, currentNow);
       lastRolloverDate = today;
       rolloverRan = true;
+      if (deps.getLiveStatus) {
+        const snapshotEvent: RealtimeEvent<LiveStatusDTO> = {
+          type: 'state_snapshot',
+          timestamp,
+          payload: deps.getLiveStatus(currentNow),
+        };
+        emit(snapshotEvent as unknown as RealtimeEvent);
+      }
     }
 
     const pushPromises: Promise<unknown>[] = [];
@@ -171,7 +178,7 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
     }
 
     // 3. 3-minute buffer expiry
-    const bufferCandidates = selectBufferExpiredCandidatesStmt.all(today) as TaskRow[];
+    const bufferCandidates = selectBufferExpiredCandidatesStmt.all() as TaskRow[];
     for (const row of bufferCandidates) {
       const expiresAtMs = Date.parse(row.buffer_expires_at!);
       if (nowMs >= expiresAtMs) {
@@ -199,7 +206,7 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
     }
 
     // 4. Off-screen focus timer target reached
-    const offscreenCandidates = selectOffscreenCandidatesStmt.all(today) as TaskRow[];
+    const offscreenCandidates = selectOffscreenCandidatesStmt.all() as TaskRow[];
     for (const row of offscreenCandidates) {
       const elapsedSeconds = deps.focusService.getFocusElapsedSeconds(row.id, currentNow);
       if (elapsedSeconds >= row.estimated_minutes * 60) {

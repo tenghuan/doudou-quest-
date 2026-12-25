@@ -3,7 +3,7 @@ import express, { type Express } from 'express';
 import type Database from 'better-sqlite3';
 import type { RealtimeEvent } from '@doudou/shared';
 import { createAuthRouter } from './auth/authRoutes';
-import { createPinAuth, type PinAuth } from './auth/pinAuth';
+import { createPinAuth, extractBearerToken, type PinAuth } from './auth/pinAuth';
 import { createBeadCanvasService, type BeadCanvasService } from './beads/beadCanvasService';
 import { createBeadRouter } from './beads/beadRoutes';
 import { createBeadWallet, type BeadWallet } from './beads/beadWallet';
@@ -123,6 +123,7 @@ export function createAppContext(deps: AppDeps): AppContext {
     webPush,
     now,
     onEvent: broadcastEvent,
+    getLiveStatus: (currentNow) => wsHub!.getLiveStatus(currentNow),
     intervalMs: deps.schedulerIntervalMs,
   });
 
@@ -141,8 +142,19 @@ export function createAppContext(deps: AppDeps): AppContext {
   app.post('/api/push/subscribe', (req, res) => {
     try {
       const body = (req.body ?? {}) as Record<string, unknown>;
+      if (body.role === 'parent') {
+        const token = extractBearerToken(req.headers.authorization);
+        if (!token) {
+          res.status(401).json({ error: '需要家长口令验证' });
+          return;
+        }
+        if (!pinAuth.validateToken(token)) {
+          res.status(401).json({ error: '家长登录已失效，请重新输入口令' });
+          return;
+        }
+      }
       const saved = webPush.saveSubscription(body.role, body.subscription);
-      res.status(201).json(saved);
+      res.status(200).json(saved);
     } catch (err) {
       if (err instanceof PushValidationError) {
         res.status(err.status).json({ error: err.message });

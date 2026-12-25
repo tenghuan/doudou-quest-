@@ -423,7 +423,7 @@ describe('Wishlist lifecycle, WebSocket hub, Web Push, scheduler, and Asia/Shang
         keys: { p256dh: 'p256dh-ok', auth: 'auth-ok' },
       },
     });
-    expect(subOk.status).toBe(201);
+    expect(subOk.status).toBe(200);
 
     const subGone = await request(ctx.app).post('/api/push/subscribe').send({
       role: 'child',
@@ -432,7 +432,7 @@ describe('Wishlist lifecycle, WebSocket hub, Web Push, scheduler, and Asia/Shang
         keys: { p256dh: 'p256dh-gone', auth: 'auth-gone' },
       },
     });
-    expect(subGone.status).toBe(201);
+    expect(subGone.status).toBe(200);
     pushFailuresByEndpoint.set('https://push.example.test/child-gone', {
       statusCode: 410,
       message: 'Gone',
@@ -617,5 +617,150 @@ describe('Wishlist lifecycle, WebSocket hub, Web Push, scheduler, and Asia/Shang
     // Safe no-op sendToChild when no subscriptions exist
     const sendResult = await ctx2.webPush.sendToChild({ title: '测试', body: '内容' });
     expect(sendResult).toEqual({ sent: 0, pruned: 0, failed: 0 });
+  });
+
+  it('fires active buffer and offscreen timers carried over from a prior scheduled_date', async () => {
+    // Prime scheduler rollover for 2026-12-26 so active prior-day rows remain in place
+    const day2Now = new Date('2026-12-26T00:01:00+08:00');
+    currentNow = day2Now;
+    await ctx.scheduler.tick(day2Now);
+
+    // Create prior-date (2026-12-25) active buffer task & offscreen focus task
+    const priorBuffer = await createTask({
+      title: '跨日缓冲任务',
+      scheduledDate: '2026-12-25',
+      plannedStartAt: '2026-12-25T23:55:00+08:00',
+      latestDeadlineAt: '2026-12-26T01:00:00+08:00',
+    });
+    ctx.focusService.activateBuffer(priorBuffer.id, new Date('2026-12-25T23:59:00+08:00'));
+
+    const priorOffscreen = await createTask({
+      title: '跨日离屏任务',
+      scheduledDate: '2026-12-25',
+      focusMode: 'offscreen_timer',
+      timingSemantic: 'duration_target',
+      estimatedMinutes: 10,
+      plannedStartAt: '2026-12-25T23:50:00+08:00',
+      latestDeadlineAt: '2026-12-26T01:00:00+08:00',
+    });
+    ctx.focusService.startFocus(priorOffscreen.id, new Date('2026-12-25T23:55:00+08:00'));
+
+    // At 2026-12-26 00:02:00+08:00 buffer expired (00:02 >= 00:02), offscreen not done yet (7m < 10m)
+    currentNow = new Date('2026-12-26T00:02:00+08:00');
+    const tick1 = await ctx.scheduler.tick(currentNow);
+    expect(tick1.bufferExpiredSent).toBe(1);
+    expect(tick1.offscreenDoneSent).toBe(0);
+    expect(
+      events.some((e) => e.type === 'task_buffer_expired' && e.taskId === priorBuffer.id),
+    ).toBe(true);
+
+    // At 2026-12-26 00:05:00+08:00 offscreen timer reached target (10m >= 10m)
+    currentNow = new Date('2026-12-26T00:05:00+08:00');
+    const tick2 = await ctx.scheduler.tick(currentNow);
+    expect(tick2.bufferExpiredSent).toBe(0);
+    expect(tick2.offscreenDoneSent).toBe(1);
+    expect(
+      events.some((e) => e.type === 'focus_target_reached' && e.taskId === priorOffscreen.id),
+    ).toBe(true);
+  });
+
+  it('broadcasts state_snapshot to connected sockets when scheduler triggers midnight rollover', async () => {
+    const port = await startHttpServer();
+
+    const tplRes = await request(ctx.app)
+      .post('/api/templates')
+      .set('Authorization', `Bearer ${parentToken}`)
+      .send({
+        title: '每日朗读',
+        verificationType: 'habit_checkin',
+        focusMode: 'offscreen_timer',
+        timingSemantic: 'duration_target',
+        estimatedMinutes: 15,
+        baseBeads: 5,
+        suggestedStartHhmm: '19:00',
+        latestDeadlineHhmm: '21:00',
+        isDailyRepeat: true,
+        active: true,
+      });
+    expect(tplRes.status).toBe(201);
+
+    const reworkTask = await createTask({ title: '需订正作业' });
+    db.prepare(
+      "UPDATE task_instances SET status = 'rework_required', rework_reason = '再检查一遍' WHERE id = ?",
+    ).run(reworkTask.id);
+
+    // Prime initial rollover on 2026-12-25 before crossing midnight
+    currentNow = new Date('2026-12-25T23:59:00+08:00');
+    await ctx.scheduler.tick(currentNow);
+
+    const childWs = new WebSocket(`ws://127.0.0.1:${port}/ws?role=child`);
+    const parentWs = new WebSocket(`ws://127.0.0.1:${port}/ws?role=parent&token=${parentToken}`);
+    const childInitial = waitForMessage(childWs, (e) => e.type === 'state_snapshot');
+    const parentInitial = waitForMessage(parentWs, (e) => e.type === 'state_snapshot');
+    await Promise.all([waitForOpen(childWs), waitForOpen(parentWs)]);
+    await Promise.all([childInitial, parentInitial]);
+
+    // Rollover at 00:01 Asia/Shanghai must broadcast fresh state_snapshot to both clients
+    const rolloverTime = new Date('2026-12-25T16:01:00.000Z');
+    const childRolloverSnap = waitForMessage(
+      childWs,
+      (e) => e.type === 'state_snapshot' && e.timestamp === rolloverTime.toISOString(),
+    );
+    const parentRolloverSnap = waitForMessage(
+      parentWs,
+      (e) => e.type === 'state_snapshot' && e.timestamp === rolloverTime.toISOString(),
+    );
+    currentNow = rolloverTime;
+    const tickRes = await ctx.scheduler.tick(rolloverTime);
+    expect(tickRes.rolloverRan).toBe(true);
+
+    const [childSnap, parentSnap] = await Promise.all([childRolloverSnap, parentRolloverSnap]);
+    for (const snap of [childSnap, parentSnap]) {
+      const status = snap.payload as LiveStatusDTO;
+      expect(status.updatedAt).toBe(rolloverTime.toISOString());
+      expect(status.totalTodayCount).toBe(1);
+      expect(status.completedTodayCount).toBe(0);
+      expect(status.reworkCount).toBe(1);
+    }
+
+    await Promise.all([closeSocket(childWs), closeSocket(parentWs)]);
+  });
+
+  it('requires parent auth for role=parent push subscriptions while keeping role=child unauthenticated', async () => {
+    const parentSubPayload = {
+      role: 'parent',
+      subscription: {
+        endpoint: 'https://push.example.test/parent-1',
+        keys: { p256dh: 'parent-p256dh', auth: 'parent-auth' },
+      },
+    };
+
+    const unauthParent = await request(ctx.app)
+      .post('/api/push/subscribe')
+      .send(parentSubPayload);
+    expect(unauthParent.status).toBe(401);
+
+    const badTokenParent = await request(ctx.app)
+      .post('/api/push/subscribe')
+      .set('Authorization', 'Bearer invalid-token')
+      .send(parentSubPayload);
+    expect(badTokenParent.status).toBe(401);
+
+    const authedParent = await request(ctx.app)
+      .post('/api/push/subscribe')
+      .set('Authorization', `Bearer ${parentToken}`)
+      .send(parentSubPayload);
+    expect(authedParent.status).toBe(200);
+    expect(authedParent.body.role).toBe('parent');
+
+    const childSub = await request(ctx.app).post('/api/push/subscribe').send({
+      role: 'child',
+      subscription: {
+        endpoint: 'https://push.example.test/child-1',
+        keys: { p256dh: 'child-p256dh', auth: 'child-auth' },
+      },
+    });
+    expect(childSub.status).toBe(200);
+    expect(childSub.body.role).toBe('child');
   });
 });
