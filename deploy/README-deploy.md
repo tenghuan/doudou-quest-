@@ -116,10 +116,10 @@ CADDYFILE=./Caddyfile.https
 DOMAIN=doudou.你的域名.com
 ```
 
-4. **重建 Caddy 容器（应用数据与 SQLite 完全无损）**：
+4. **重建 `app` 与 `caddy` 容器（确保 `.env` 中 `DOMAIN`、`VAPID_*` 等配置一并生效，且 `./data` SQLite 数据完全无损）**：
 
 ```bash
-docker compose up -d --force-recreate caddy
+docker compose up -d --force-recreate app caddy
 docker compose logs -f caddy
 ```
 
@@ -133,7 +133,8 @@ curl -sf https://doudou.你的域名.com/api/health
 5. **小米家长端零重装切换**：
    - 打开小米手机「拼豆计划 · 家长端」→ 点击右上角**齿轮图标**；
    - 将服务器地址改为 `https://doudou.你的域名.com`；
-   - 点击「**保存并连接**」——WebView 自动重载，后台实时服务立即切换为 `wss://` 并保留原登录状态！
+   - 点击「**保存并连接**」——**无需重新安装 APK**，WebView 会自动加载新 HTTPS 域名；
+   - 由于 WebView 的 `localStorage` 按源（origin）隔离，在新的 HTTPS 域名下重新输入一次 `PARENT_PIN` 登录即可，登录后会自动将新凭证同步给后台 `RealtimeService` 并切换为 `wss://` 实时连接。
 6. **iPad 切换**：
    - 在 iPad Safari 打开 `https://doudou.你的域名.com/child`，重新「添加到主屏幕」即可享受完整 HTTPS PWA 体验。
 

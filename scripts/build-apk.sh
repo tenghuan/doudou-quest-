@@ -6,6 +6,7 @@ ANDROID_DIR="${ROOT_DIR}/android-parent"
 DIST_DIR="${ROOT_DIR}/dist"
 IMAGE_TAG="doudou-parent-apk-builder:local"
 GRADLE_CACHE_VOL="doudou-parent-gradle-cache"
+ANDROID_CACHE_VOL="doudou-parent-android-cache"
 OUTPUT_APK="${ANDROID_DIR}/app/build/outputs/apk/debug/app-debug.apk"
 TARGET_APK="${DIST_DIR}/doudou-parent.apk"
 
@@ -21,6 +22,7 @@ echo "==> [2/3] 运行单元测试 (ServerConfigTest) 并构建 Debug APK..."
 docker run --rm --platform=linux/amd64 \
   -v "${ANDROID_DIR}:/workspace" \
   -v "${GRADLE_CACHE_VOL}:/root/.gradle" \
+  -v "${ANDROID_CACHE_VOL}:/root/.android" \
   -e GRADLE_USER_HOME=/root/.gradle \
   "${IMAGE_TAG}" \
   gradle --no-daemon testDebugUnitTest assembleDebug

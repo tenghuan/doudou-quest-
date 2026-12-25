@@ -64,6 +64,9 @@ class MainActivity : AppCompatActivity() {
             return@registerForActivityResult
         }
         val urlChanged = result.data?.getBooleanExtra(SettingsActivity.EXTRA_URL_CHANGED, false) == true
+        if (result.resultCode == Activity.RESULT_OK) {
+            requestNotificationPermissionIfNeeded()
+        }
         if (result.resultCode == Activity.RESULT_OK && (urlChanged || loadedBaseUrl != baseUrl)) {
             val targetPath = pendingTargetPath ?: DEFAULT_PARENT_PATH
             pendingTargetPath = null
@@ -82,7 +85,6 @@ class MainActivity : AppCompatActivity() {
 
         serverConfig = ServerConfig(this)
         NotificationHelper.ensureChannels(this)
-        requestNotificationPermissionIfNeeded()
 
         webView = findViewById(R.id.webView)
         progressBar = findViewById(R.id.progressBar)
@@ -109,6 +111,7 @@ class MainActivity : AppCompatActivity() {
             Toast.makeText(this, "请先填写服务器地址", Toast.LENGTH_SHORT).show()
             openSettings()
         } else {
+            requestNotificationPermissionIfNeeded()
             loadParentPage(baseUrl, initialTarget ?: DEFAULT_PARENT_PATH)
             RealtimeService.ensureStarted(this)
         }

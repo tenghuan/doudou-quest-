@@ -32,10 +32,11 @@ class RealtimeService : Service() {
     private var isConnectedOrConnecting: Boolean = false
     private var isStopping: Boolean = false
     private var reconnectDelayMs: Long = INITIAL_RECONNECT_DELAY_MS
+    private var currentStatusText: String = STATUS_CONNECTING
 
     private val reconnectRunnable = Runnable {
         if (!isStopping) {
-            connect(forceReconnect = true)
+            connect(forceReconnect = true, resetBackoff = false)
         }
     }
 
@@ -62,12 +63,17 @@ class RealtimeService : Service() {
         }
 
         // Always enter foreground before any early stopSelf to satisfy Android 8+ rules.
-        enterForeground("实时提醒连接中…")
+        // Preserve currentStatusText on ACTION_START so onResume doesn't overwrite "已连接".
         isStopping = false
-
         when (action) {
-            ACTION_RECONNECT -> connect(forceReconnect = true)
-            else -> connect(forceReconnect = false)
+            ACTION_RECONNECT -> {
+                enterForeground(STATUS_CONNECTING)
+                connect(forceReconnect = true, resetBackoff = true)
+            }
+            else -> {
+                enterForeground(currentStatusText)
+                connect(forceReconnect = false, resetBackoff = false)
+            }
         }
 
         return START_STICKY
@@ -84,6 +90,7 @@ class RealtimeService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     private fun enterForeground(statusText: String) {
+        currentStatusText = statusText
         val notification = NotificationHelper.buildKeepAliveNotification(applicationContext, statusText)
         val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
@@ -98,11 +105,16 @@ class RealtimeService : Service() {
         )
     }
 
+    private fun updateStatus(statusText: String) {
+        currentStatusText = statusText
+        NotificationHelper.updateKeepAliveNotification(applicationContext, statusText)
+    }
+
     private fun stopForegroundCompat() {
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
     }
 
-    private fun connect(forceReconnect: Boolean) {
+    private fun connect(forceReconnect: Boolean, resetBackoff: Boolean = false) {
         val baseUrl = serverConfig.getBaseUrl()
         val token = serverConfig.getAuthToken()
         if (baseUrl.isNullOrBlank() || token.isNullOrBlank()) {
@@ -115,10 +127,7 @@ class RealtimeService : Service() {
         val wsUrl = try {
             ServerConfig.toWebSocketUrl(baseUrl, token)
         } catch (_: IllegalArgumentException) {
-            NotificationHelper.updateKeepAliveNotification(
-                applicationContext,
-                "服务器地址格式有误，请在设置中检查",
-            )
+            updateStatus("服务器地址格式有误，请在设置中检查")
             return
         }
 
@@ -128,14 +137,14 @@ class RealtimeService : Service() {
 
         mainHandler.removeCallbacks(reconnectRunnable)
         disconnectCurrentSocket()
-        if (forceReconnect) {
+        if (resetBackoff) {
             reconnectDelayMs = INITIAL_RECONNECT_DELAY_MS
         }
 
         val generation = generationCounter.incrementAndGet()
         activeWsUrl = wsUrl
         isConnectedOrConnecting = true
-        NotificationHelper.updateKeepAliveNotification(applicationContext, "实时提醒连接中…")
+        updateStatus(STATUS_CONNECTING)
 
         val request = Request.Builder().url(wsUrl).build()
         activeWebSocket = okHttpClient.newWebSocket(request, object : WebSocketListener() {
@@ -144,10 +153,7 @@ class RealtimeService : Service() {
                     if (isStopping || generation != generationCounter.get()) return@post
                     reconnectDelayMs = INITIAL_RECONNECT_DELAY_MS
                     isConnectedOrConnecting = true
-                    NotificationHelper.updateKeepAliveNotification(
-                        applicationContext,
-                        "已连接，正在守护孩子动态",
-                    )
+                    updateStatus("已连接，正在守护孩子动态")
                 }
             }
 
@@ -176,10 +182,7 @@ class RealtimeService : Service() {
                     isConnectedOrConnecting = false
                     activeWebSocket = null
                     if (statusCode == 401) {
-                        NotificationHelper.updateKeepAliveNotification(
-                            applicationContext,
-                            "登录已失效，请打开家长端重新输入口令",
-                        )
+                        updateStatus("登录已失效，请打开家长端重新输入口令")
                         return@post
                     }
                     scheduleReconnect("连接波动，将在 ${reconnectDelayMs / 1000} 秒后重连…")
@@ -218,7 +221,7 @@ class RealtimeService : Service() {
 
     private fun scheduleReconnect(statusText: String) {
         if (isStopping) return
-        NotificationHelper.updateKeepAliveNotification(applicationContext, statusText)
+        updateStatus(statusText)
         val delay = reconnectDelayMs
         reconnectDelayMs = (reconnectDelayMs * 2).coerceAtMost(MAX_RECONNECT_DELAY_MS)
         mainHandler.removeCallbacks(reconnectRunnable)
@@ -242,6 +245,7 @@ class RealtimeService : Service() {
 
         private const val INITIAL_RECONNECT_DELAY_MS = 3_000L
         private const val MAX_RECONNECT_DELAY_MS = 30_000L
+        private const val STATUS_CONNECTING = "实时提醒连接中…"
 
         fun ensureStarted(context: Context) {
             dispatch(context, ACTION_START)
