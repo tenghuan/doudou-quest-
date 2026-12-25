@@ -93,7 +93,7 @@ export function isInLockWindow(
 export function isTaskOverdue(
   task: TaskInstanceDTO,
   nowMs: number,
-  overdueTaskIds?: ReadonlySet<string>,
+  overdueEntries?: ReadonlySet<string> | ReadonlyMap<string, string | null>,
 ): boolean {
   if (task.status === 'buffer_active') {
     return true;
@@ -101,8 +101,18 @@ export function isTaskOverdue(
   if (task.status !== 'pending') {
     return false;
   }
-  if (overdueTaskIds?.has(task.id)) {
-    return true;
+  if (overdueEntries) {
+    if (overdueEntries instanceof Map || ('get' in overdueEntries && typeof overdueEntries.get === 'function')) {
+      const map = overdueEntries as ReadonlyMap<string, string | null>;
+      if (map.has(task.id)) {
+        const recordedStart = map.get(task.id);
+        if (recordedStart === null || recordedStart === task.plannedStartAt) {
+          return true;
+        }
+      }
+    } else if ((overdueEntries as ReadonlySet<string>).has(task.id)) {
+      return true;
+    }
   }
   const maybeOverdueSentAt = (task as TaskInstanceDTO & { overdueSentAt?: string | null })
     .overdueSentAt;
@@ -114,6 +124,118 @@ export function isTaskOverdue(
     return false;
   }
   return nowMs >= plannedMs + task.graceMinutes * 60_000;
+}
+
+export function computeReorderUpdates(
+  regularTasks: TaskInstanceDTO[],
+  taskId: string,
+  direction: 'up' | 'down',
+): Array<{ id: string; sortOrder: number }> {
+  const pendingIndices: number[] = [];
+  regularTasks.forEach((task, index) => {
+    if (task.status === 'pending') {
+      pendingIndices.push(index);
+    }
+  });
+
+  const pendingPos = pendingIndices.findIndex((idx) => regularTasks[idx].id === taskId);
+  if (pendingPos === -1) {
+    return [];
+  }
+  const targetPendingPos = direction === 'up' ? pendingPos - 1 : pendingPos + 1;
+  if (targetPendingPos < 0 || targetPendingPos >= pendingIndices.length) {
+    return [];
+  }
+
+  const currentIdx = pendingIndices[pendingPos];
+  const neighborIdx = pendingIndices[targetPendingPos];
+  const current = regularTasks[currentIdx];
+  const neighbor = regularTasks[neighborIdx];
+
+  const nextRegular = [...regularTasks];
+  nextRegular[currentIdx] = neighbor;
+  nextRegular[neighborIdx] = current;
+
+  // Fast path: if simply swapping sortOrder yields the exact desired order, emit only 2 updates
+  if (current.sortOrder !== neighbor.sortOrder) {
+    const simulatedOrder = new Map<string, number>([
+      [current.id, neighbor.sortOrder],
+      [neighbor.id, current.sortOrder],
+    ]);
+    const sortedAfterSwap = [...regularTasks].sort((a, b) => {
+      const orderA = simulatedOrder.get(a.id) ?? a.sortOrder;
+      const orderB = simulatedOrder.get(b.id) ?? b.sortOrder;
+      if (orderA !== orderB) {
+        return orderA - orderB;
+      }
+      return a.createdAt.localeCompare(b.createdAt);
+    });
+    const matches = sortedAfterSwap.every((item, idx) => item.id === nextRegular[idx].id);
+    if (matches) {
+      return [
+        { id: current.id, sortOrder: neighbor.sortOrder },
+        { id: neighbor.id, sortOrder: current.sortOrder },
+      ];
+    }
+  }
+
+  // Segment-based normalization: preserve fixed (non-pending) task sortOrder positions
+  const assigned = new Map<string, number>();
+  let segStart = 0;
+  let prevFixedOrder = -1;
+
+  const assignSegment = (endIdx: number, nextFixedOrder: number) => {
+    const segmentPending: TaskInstanceDTO[] = [];
+    for (let i = segStart; i < endIdx; i += 1) {
+      if (nextRegular[i].status === 'pending') {
+        segmentPending.push(nextRegular[i]);
+      }
+    }
+    if (segmentPending.length === 0) {
+      return;
+    }
+    const strictStart = prevFixedOrder < 0 ? 0 : prevFixedOrder + 1;
+    const fitsBeforeNext =
+      !Number.isFinite(nextFixedOrder) ||
+      nextFixedOrder - strictStart >= segmentPending.length;
+    const base = fitsBeforeNext ? strictStart : Math.max(0, prevFixedOrder);
+    segmentPending.forEach((item, offset) => {
+      assigned.set(item.id, base + offset);
+    });
+  };
+
+  for (let i = 0; i < nextRegular.length; i += 1) {
+    const item = nextRegular[i];
+    if (item.status !== 'pending') {
+      assignSegment(i, item.sortOrder);
+      prevFixedOrder = Math.max(prevFixedOrder, item.sortOrder);
+      segStart = i + 1;
+    }
+  }
+  assignSegment(nextRegular.length, Number.POSITIVE_INFINITY);
+
+  // Guarantee monotonic order across all pending tasks if tight fixed slots caused overlap
+  let lastPendingOrder = -1;
+  for (const item of nextRegular) {
+    if (item.status === 'pending') {
+      const candidate = assigned.get(item.id) ?? item.sortOrder;
+      const finalOrder = Math.max(candidate, lastPendingOrder + 1);
+      assigned.set(item.id, finalOrder);
+      lastPendingOrder = finalOrder;
+    }
+  }
+
+  const updates: Array<{ id: string; sortOrder: number }> = [];
+  for (const item of nextRegular) {
+    if (item.status !== 'pending') {
+      continue;
+    }
+    const nextOrder = assigned.get(item.id);
+    if (nextOrder !== undefined && nextOrder !== item.sortOrder) {
+      updates.push({ id: item.id, sortOrder: nextOrder });
+    }
+  }
+  return updates;
 }
 
 export function formatCountdown(remainingMs: number): string {

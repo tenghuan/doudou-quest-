@@ -22,6 +22,7 @@ import {
   FOCUS_MODE_LABELS,
   VERIFICATION_LABELS,
   computeLiveRareBeadDecay,
+  computeReorderUpdates,
   formatShanghaiDateLabel,
   formatShanghaiHhmm,
   isTaskOverdue,
@@ -50,7 +51,7 @@ function decayBadgeClass(tone: 'gold' | 'amber' | 'muted'): string {
 }
 
 export function TodayPlanPage() {
-  const { refreshTick, overdueTaskIds } = useChildRealtime();
+  const { refreshTick, overdueTasks, clearOverdueTask } = useChildRealtime();
 
   const [todayDate, setTodayDate] = useState<string>('');
   const [tasks, setTasks] = useState<TaskInstanceDTO[]>([]);
@@ -68,11 +69,13 @@ export function TodayPlanPage() {
   const [activatingBufferId, setActivatingBufferId] = useState<string | null>(null);
   const [bufferErrors, setBufferErrors] = useState<Record<string, string>>({});
 
-  const loadData = useCallback(async (isInitial = false) => {
+  const loadData = useCallback(async (isInitial = false, preserveError = false) => {
     if (isInitial) {
       setLoading(true);
     }
-    setError(null);
+    if (!preserveError) {
+      setError(null);
+    }
     try {
       const [todayRes, wishesRes, beadRes] = await Promise.all([
         api.getTodayTasks(),
@@ -109,6 +112,24 @@ export function TodayPlanPage() {
     }, 1000);
     return () => clearInterval(id);
   }, []);
+
+  useEffect(() => {
+    if (overdueTasks.size === 0 || tasks.length === 0) {
+      return;
+    }
+    for (const task of tasks) {
+      if (!overdueTasks.has(task.id)) {
+        continue;
+      }
+      const recordedStart = overdueTasks.get(task.id);
+      if (
+        task.status !== 'pending' ||
+        (recordedStart !== null && recordedStart !== task.plannedStartAt)
+      ) {
+        clearOverdueTask(task.id);
+      }
+    }
+  }, [tasks, overdueTasks, clearOverdueTask]);
 
   const combinedReworkTasks = useMemo(() => {
     const map = new Map<string, TaskInstanceDTO>();
@@ -168,40 +189,15 @@ export function TodayPlanPage() {
 
   const handleSaveSchedule = async (taskId: string, plannedStartIso: string) => {
     const updated = await api.rescheduleChildTask(taskId, { plannedStartAt: plannedStartIso });
+    clearOverdueTask(taskId);
     setTasks((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
     setNowMs(Date.now());
   };
 
   const handleMoveTask = async (taskId: string, direction: 'up' | 'down') => {
-    const pendingList = regularTasks.filter((t) => t.status === 'pending');
-    const idx = pendingList.findIndex((t) => t.id === taskId);
-    if (idx === -1) {
+    const updates = computeReorderUpdates(regularTasks, taskId, direction);
+    if (updates.length === 0) {
       return;
-    }
-    const targetIdx = direction === 'up' ? idx - 1 : idx + 1;
-    if (targetIdx < 0 || targetIdx >= pendingList.length) {
-      return;
-    }
-
-    const current = pendingList[idx];
-    const neighbor = pendingList[targetIdx];
-
-    const reordered = [...pendingList];
-    reordered[idx] = neighbor;
-    reordered[targetIdx] = current;
-
-    const updates: Array<{ id: string; sortOrder: number }> = [];
-    if (current.sortOrder !== neighbor.sortOrder) {
-      updates.push({ id: current.id, sortOrder: neighbor.sortOrder });
-      updates.push({ id: neighbor.id, sortOrder: current.sortOrder });
-    } else {
-      const baseOrder = Math.min(...pendingList.map((item) => item.sortOrder));
-      reordered.forEach((item, index) => {
-        const nextOrder = baseOrder + index;
-        if (item.sortOrder !== nextOrder) {
-          updates.push({ id: item.id, sortOrder: nextOrder });
-        }
-      });
     }
 
     const orderMap = new Map(updates.map((u) => [u.id, u.sortOrder]));
@@ -218,6 +214,7 @@ export function TodayPlanPage() {
       );
     } catch (err) {
       setError(err instanceof Error ? err.message : '调整顺序失败，请稍后再试。');
+      void loadData(false, true);
     } finally {
       setReorderingId(null);
     }
@@ -375,7 +372,7 @@ export function TodayPlanPage() {
           <div className="space-y-3">
             {regularTasks.map((task) => {
               const decay = computeLiveRareBeadDecay(task, nowMs);
-              const overdue = isTaskOverdue(task, nowMs, overdueTaskIds);
+              const overdue = isTaskOverdue(task, nowMs, overdueTasks);
               const pendingPos = pendingIdsInOrder.indexOf(task.id);
               const canMoveUp = task.status === 'pending' && pendingPos > 0;
               const canMoveDown =

@@ -432,4 +432,186 @@ describe('Child TodayPlanPage', () => {
       expect(getTodaySpy.mock.calls.length).toBeGreaterThan(initialCalls);
     });
   });
+
+  it('clears BufferPromptCard after task_overdue when child reschedules or receives parent reschedule via child_status_changed', async () => {
+    // 16:35 is before plannedStart (16:30) + grace (10m) = 16:40, so overdue initially comes from WS
+    vi.setSystemTime(new Date('2026-12-25T16:35:00+08:00'));
+
+    const taskChildResched = makeTask({
+      id: 't-child-resched',
+      title: '练字 15 分钟',
+      plannedStartAt: '2026-12-25T16:30:00+08:00',
+      latestDeadlineAt: '2026-12-25T20:00:00+08:00',
+      graceMinutes: 10,
+      sortOrder: 0,
+    });
+    const taskParentResched = makeTask({
+      id: 't-parent-resched',
+      title: '跳绳 10 分钟',
+      plannedStartAt: '2026-12-25T16:30:00+08:00',
+      latestDeadlineAt: '2026-12-25T20:00:00+08:00',
+      graceMinutes: 10,
+      sortOrder: 1,
+    });
+
+    const getTodaySpy = vi.spyOn(api, 'getTodayTasks').mockResolvedValue({
+      date: '2026-12-25',
+      tasks: [taskChildResched, taskParentResched],
+      reworkTasks: [],
+    });
+    vi.spyOn(api, 'getWishes').mockResolvedValue({
+      wishes: [],
+      pinnedWish: null,
+      wishPoints: 10,
+    });
+    vi.spyOn(api, 'getBeadState').mockResolvedValue(makeCanvasState());
+
+    const rescheduleSpy = vi.spyOn(api, 'rescheduleChildTask').mockResolvedValue({
+      ...taskChildResched,
+      plannedStartAt: '2026-12-25T17:30:00+08:00',
+      onTimeBonusEligible: false,
+    });
+
+    renderChildApp();
+    await screen.findByText('练字 15 分钟');
+
+    // Emit WS task_overdue for both tasks
+    act(() => {
+      emitWsEvent({
+        type: 'task_overdue',
+        timestamp: '2026-12-25T16:35:00+08:00',
+        taskId: 't-child-resched',
+        message: '练字到时间啦',
+        payload: { task: taskChildResched },
+      });
+      emitWsEvent({
+        type: 'task_overdue',
+        timestamp: '2026-12-25T16:35:00+08:00',
+        taskId: 't-parent-resched',
+        message: '跳绳到时间啦',
+        // Omit payload.task to verify null-recorded overdue entries also clear on child_status_changed
+      });
+    });
+
+    const childCard = screen.getByTestId('task-card-t-child-resched');
+    const parentCard = screen.getByTestId('task-card-t-parent-resched');
+    expect(within(childCard).getByRole('link', { name: '立刻开始' })).toBeInTheDocument();
+    expect(within(parentCard).getByRole('link', { name: '立刻开始' })).toBeInTheDocument();
+
+    // Child reschedules t-child-resched to 17:30
+    fireEvent.click(within(childCard).getByRole('button', { name: '调时间' }));
+    const dialog = screen.getByRole('dialog', { name: /调整计划开始时间/ });
+    fireEvent.change(within(dialog).getByLabelText('新的开始时间'), { target: { value: '17:30' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: '保存新时间' }));
+
+    await waitFor(() => {
+      expect(rescheduleSpy).toHaveBeenCalledWith('t-child-resched', {
+        plannedStartAt: '2026-12-25T17:30:00+08:00',
+      });
+    });
+
+    // Child-rescheduled task exits BufferPromptCard and shows normal "开始专注"
+    expect(await within(childCard).findByRole('link', { name: '开始专注' })).toBeInTheDocument();
+    expect(within(childCard).queryByRole('link', { name: '立刻开始' })).not.toBeInTheDocument();
+
+    // Parent reschedules t-parent-resched to 18:00 via WS child_status_changed
+    const updatedParentTask = {
+      ...taskParentResched,
+      plannedStartAt: '2026-12-25T18:00:00+08:00',
+    };
+    getTodaySpy.mockResolvedValue({
+      date: '2026-12-25',
+      tasks: [
+        { ...taskChildResched, plannedStartAt: '2026-12-25T17:30:00+08:00' },
+        updatedParentTask,
+      ],
+      reworkTasks: [],
+    });
+
+    act(() => {
+      emitWsEvent({
+        type: 'child_status_changed',
+        timestamp: '2026-12-25T16:36:00+08:00',
+        taskId: 't-parent-resched',
+        payload: { task: updatedParentTask },
+      });
+    });
+
+    await waitFor(() => {
+      expect(within(parentCard).getByRole('link', { name: '开始专注' })).toBeInTheDocument();
+    });
+    expect(within(parentCard).queryByRole('link', { name: '立刻开始' })).not.toBeInTheDocument();
+  });
+
+  it('normalizes equal sortOrder without clobbering completed tasks and reloads server order on reorder failure', async () => {
+    const completedTask = makeTask({
+      id: 't-done',
+      title: '已完成晨读',
+      status: 'completed',
+      sortOrder: 0,
+      createdAt: '2026-12-25T00:00:00+08:00',
+    });
+    const pendingA = makeTask({
+      id: 't-a',
+      title: '任务 A',
+      status: 'pending',
+      sortOrder: 0,
+      createdAt: '2026-12-25T00:01:00+08:00',
+    });
+    const pendingB = makeTask({
+      id: 't-b',
+      title: '任务 B',
+      status: 'pending',
+      sortOrder: 0,
+      createdAt: '2026-12-25T00:02:00+08:00',
+    });
+
+    const getTodaySpy = vi.spyOn(api, 'getTodayTasks').mockResolvedValue({
+      date: '2026-12-25',
+      tasks: [completedTask, pendingA, pendingB],
+      reworkTasks: [],
+    });
+    vi.spyOn(api, 'getWishes').mockResolvedValue({
+      wishes: [],
+      pinnedWish: null,
+      wishPoints: 10,
+    });
+    vi.spyOn(api, 'getBeadState').mockResolvedValue(makeCanvasState());
+
+    const rescheduleSpy = vi
+      .spyOn(api, 'rescheduleChildTask')
+      .mockResolvedValueOnce({ ...pendingB, sortOrder: 1 })
+      .mockResolvedValueOnce({ ...pendingA, sortOrder: 2 });
+
+    renderChildApp();
+    await screen.findByText('任务 B');
+
+    // Move pendingB up: must preserve completedTask at sortOrder 0 (assign pendingB -> 1, pendingA -> 2)
+    fireEvent.click(screen.getByRole('button', { name: '上移 任务 B' }));
+
+    await waitFor(() => {
+      expect(rescheduleSpy).toHaveBeenCalledTimes(2);
+    });
+    expect(rescheduleSpy).toHaveBeenCalledWith('t-b', { sortOrder: 1 });
+    expect(rescheduleSpy).toHaveBeenCalledWith('t-a', { sortOrder: 2 });
+
+    // Confirm rendered order: 已完成晨读 -> 任务 B -> 任务 A
+    await waitFor(() => {
+      const titles = screen.getAllByRole('heading', { level: 3 }).map((el) => el.textContent);
+      expect(titles).toEqual(['已完成晨读', '任务 B', '任务 A']);
+    });
+
+    // Simulate partial failure when moving 任务 A back up: triggers loadData(false) resync
+    const callsBeforeFail = getTodaySpy.mock.calls.length;
+    rescheduleSpy
+      .mockResolvedValueOnce({ ...pendingA, sortOrder: 1 })
+      .mockRejectedValueOnce(new Error('网络开小差了'));
+
+    fireEvent.click(screen.getByRole('button', { name: '上移 任务 A' }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('网络开小差了');
+    await waitFor(() => {
+      expect(getTodaySpy.mock.calls.length).toBeGreaterThan(callsBeforeFail);
+    });
+  });
 });

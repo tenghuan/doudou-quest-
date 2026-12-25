@@ -27,11 +27,15 @@ import { createWsClient } from '../lib/wsClient';
 export interface ChildRealtimeContextValue {
   refreshTick: number;
   overdueTaskIds: ReadonlySet<string>;
+  overdueTasks: ReadonlyMap<string, string | null>;
+  clearOverdueTask: (taskId: string) => void;
 }
 
 const DEFAULT_CONTEXT: ChildRealtimeContextValue = {
   refreshTick: 0,
   overdueTaskIds: new Set<string>(),
+  overdueTasks: new Map<string, string | null>(),
+  clearOverdueTask: () => {},
 };
 
 const ChildRealtimeContext = createContext<ChildRealtimeContextValue>(DEFAULT_CONTEXT);
@@ -278,9 +282,20 @@ export interface ChildLayoutProps {
 export function ChildLayout({ children }: ChildLayoutProps) {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [refreshTick, setRefreshTick] = useState(0);
-  const [overdueTaskIds, setOverdueTaskIds] = useState<Set<string>>(() => new Set());
+  const [overdueTasks, setOverdueTasks] = useState<Map<string, string | null>>(() => new Map());
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const toastTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
+
+  const clearOverdueTask = useCallback((taskId: string) => {
+    setOverdueTasks((prev) => {
+      if (!prev.has(taskId)) {
+        return prev;
+      }
+      const next = new Map(prev);
+      next.delete(taskId);
+      return next;
+    });
+  }, []);
 
   const dismissToast = useCallback((id: string) => {
     const timer = toastTimersRef.current.get(id);
@@ -307,20 +322,58 @@ export function ChildLayout({ children }: ChildLayoutProps) {
     const client = createWsClient('child');
     const unsubscribe = client.onAny((event) => {
       if (event.type === 'task_overdue' && event.taskId) {
-        setOverdueTaskIds((prev) => {
-          const next = new Set(prev);
-          next.add(event.taskId!);
+        const payloadTask = event.payload?.task as { plannedStartAt?: unknown } | undefined;
+        const plannedStartAt =
+          typeof payloadTask?.plannedStartAt === 'string' ? payloadTask.plannedStartAt : null;
+        setOverdueTasks((prev) => {
+          const next = new Map(prev);
+          next.set(event.taskId!, plannedStartAt);
           return next;
         });
-      } else if (CLEAR_OVERDUE_EVENT_TYPES.has(event.type) && event.taskId) {
-        setOverdueTaskIds((prev) => {
-          if (!prev.has(event.taskId!)) {
+      } else if (event.type === 'child_status_changed' && event.taskId) {
+        const payloadTask = event.payload?.task as
+          | { status?: unknown; plannedStartAt?: unknown; graceMinutes?: unknown }
+          | undefined;
+        if (payloadTask) {
+          setOverdueTasks((prev) => {
+            if (!prev.has(event.taskId!)) {
+              return prev;
+            }
+            const recordedStart = prev.get(event.taskId!);
+            const statusNotPending =
+              typeof payloadTask.status === 'string' && payloadTask.status !== 'pending';
+            const plannedChanged =
+              typeof payloadTask.plannedStartAt === 'string' &&
+              recordedStart !== null &&
+              recordedStart !== payloadTask.plannedStartAt;
+            const noLongerOverdueByClock =
+              typeof payloadTask.plannedStartAt === 'string' &&
+              typeof payloadTask.graceMinutes === 'number' &&
+              Date.now() <
+                Date.parse(payloadTask.plannedStartAt) + payloadTask.graceMinutes * 60_000;
+            if (statusNotPending || plannedChanged || noLongerOverdueByClock) {
+              const next = new Map(prev);
+              next.delete(event.taskId!);
+              return next;
+            }
             return prev;
-          }
-          const next = new Set(prev);
-          next.delete(event.taskId!);
-          return next;
-        });
+          });
+        }
+      } else if (event.type === 'state_snapshot') {
+        const activeTask = event.payload?.activeTask as
+          | { id?: unknown; status?: unknown }
+          | null
+          | undefined;
+        if (
+          activeTask &&
+          typeof activeTask.id === 'string' &&
+          typeof activeTask.status === 'string' &&
+          activeTask.status !== 'pending'
+        ) {
+          clearOverdueTask(activeTask.id);
+        }
+      } else if (CLEAR_OVERDUE_EVENT_TYPES.has(event.type) && event.taskId) {
+        clearOverdueTask(event.taskId);
       }
 
       if (REFRESH_EVENT_TYPES.has(event.type)) {
@@ -339,11 +392,16 @@ export function ChildLayout({ children }: ChildLayoutProps) {
       timers.forEach((timer) => clearTimeout(timer));
       timers.clear();
     };
-  }, [pushToast]);
+  }, [clearOverdueTask, pushToast]);
+
+  const overdueTaskIds = useMemo<ReadonlySet<string>>(
+    () => new Set(overdueTasks.keys()),
+    [overdueTasks],
+  );
 
   const contextValue = useMemo<ChildRealtimeContextValue>(
-    () => ({ refreshTick, overdueTaskIds }),
-    [refreshTick, overdueTaskIds],
+    () => ({ refreshTick, overdueTaskIds, overdueTasks, clearOverdueTask }),
+    [refreshTick, overdueTaskIds, overdueTasks, clearOverdueTask],
   );
 
   return (
