@@ -15,6 +15,7 @@ import {
   isValidDateStr,
   isValidHhmm,
   parseShanghaiDateTime,
+  parseStrictIsoTimestamp,
   type TaskRow,
   type TaskTemplateRow,
 } from './scheduleRules';
@@ -96,6 +97,7 @@ export interface TaskService {
     id: string,
     newPlannedStartIso: unknown,
     newDeadlineIso: unknown,
+    resetBonusEligible?: unknown,
     currentNow?: Date,
   ): TaskInstanceDTO;
   ensureDailyInstances(dateStr: string): TaskInstanceDTO[];
@@ -223,13 +225,13 @@ function optionalHhmm(value: unknown, label: string): string | null {
 
 function parseIsoTimestamp(value: unknown, label: string): string {
   if (typeof value !== 'string' || !value.trim()) {
-    throw new TaskError(400, `${label}格式无效`);
+    throw new TaskError(400, `${label}格式无效，须为包含时区的 ISO-8601 时间`);
   }
-  const ms = Date.parse(value);
-  if (Number.isNaN(ms)) {
-    throw new TaskError(400, `${label}格式无效`);
+  const parsed = parseStrictIsoTimestamp(value);
+  if (!parsed) {
+    throw new TaskError(400, `${label}格式无效，须为包含时区的 ISO-8601 时间`);
   }
-  return new Date(ms).toISOString();
+  return parsed.toISOString();
 }
 
 export function createTaskService(
@@ -296,7 +298,7 @@ export function createTaskService(
   `);
   const updateParentRescheduleStmt = db.prepare(`
     UPDATE task_instances
-    SET planned_start_at = ?, latest_deadline_at = ?, on_time_bonus_eligible = 1, updated_at = ?
+    SET planned_start_at = ?, latest_deadline_at = ?, on_time_bonus_eligible = ?, updated_at = ?
     WHERE id = ?
   `);
 
@@ -513,7 +515,12 @@ export function createTaskService(
   }
 
   function listTodayTasks(dateStr: string = getShanghaiDateStr(now())): TodayTasksResult {
-    ensureDailyInstances(dateStr);
+    if (!isValidDateStr(dateStr)) {
+      throw new TaskError(400, '日期格式应为 YYYY-MM-DD');
+    }
+    if (dateStr === getShanghaiDateStr(now())) {
+      ensureDailyInstances(dateStr);
+    }
     const todayRows = selectTasksByDateStmt.all(dateStr) as TaskRow[];
     const reworkRows = selectPriorReworkTasksStmt.all(dateStr) as TaskRow[];
     return {
@@ -550,7 +557,7 @@ export function createTaskService(
       if (!evaluation.allowed) {
         throw new TaskError(400, evaluation.reason ?? '无法调整计划开始时间');
       }
-      nextPlannedStartAt = new Date(Date.parse(newPlannedStartIso)).toISOString();
+      nextPlannedStartAt = parseStrictIsoTimestamp(newPlannedStartIso)!.toISOString();
       nextBonusEligible = evaluation.onTimeBonusEligible ? 1 : 0;
     }
 
@@ -576,14 +583,29 @@ export function createTaskService(
     id: string,
     newPlannedStartIso: unknown,
     newDeadlineIso: unknown,
+    resetBonusEligible?: unknown,
     currentNow: Date = now(),
   ): TaskInstanceDTO {
     const row = selectTaskByIdStmt.get(id) as TaskRow | undefined;
     if (!row) {
       throw new TaskError(404, '任务不存在');
     }
-    if (newPlannedStartIso === undefined && newDeadlineIso === undefined) {
+    if (
+      row.status !== 'pending' &&
+      row.status !== 'buffer_active' &&
+      row.status !== 'rework_required'
+    ) {
+      throw new TaskError(400, '当前状态不可调整任务时间');
+    }
+    if (
+      newPlannedStartIso === undefined &&
+      newDeadlineIso === undefined &&
+      resetBonusEligible !== true
+    ) {
       throw new TaskError(400, '请提供需要调整的开始时间或最晚截止时间');
+    }
+    if (resetBonusEligible !== undefined && typeof resetBonusEligible !== 'boolean') {
+      throw new TaskError(400, 'resetBonusEligible 必须是布尔值');
     }
 
     const nextPlannedStartAt =
@@ -599,8 +621,19 @@ export function createTaskService(
       throw new TaskError(400, '计划开始时间不能晚于最晚截止时间');
     }
 
+    const plannedStartChanged =
+      newPlannedStartIso !== undefined && nextPlannedStartAt !== row.planned_start_at;
+    const nextBonusEligible =
+      resetBonusEligible === true || plannedStartChanged ? 1 : row.on_time_bonus_eligible;
+
     const timestamp = currentNow.toISOString();
-    updateParentRescheduleStmt.run(nextPlannedStartAt, nextDeadlineAt, timestamp, id);
+    updateParentRescheduleStmt.run(
+      nextPlannedStartAt,
+      nextDeadlineAt,
+      nextBonusEligible,
+      timestamp,
+      id,
+    );
 
     const updated = selectTaskByIdStmt.get(id) as TaskRow;
     const dto = mapTaskRow(updated);

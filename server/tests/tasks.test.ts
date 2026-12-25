@@ -44,9 +44,23 @@ describe('Schedule rules (Asia/Shanghai timezone)', () => {
       onTimeBonusEligible: true,
     });
 
-    // Exactly 30m00s before start: inside lock window, postponing forfeits bonus
+    // Exactly 30m00s before start: still freely editable, postponing preserves bonus
     const atExactBoundary = new Date('2026-12-25T09:30:00.000Z');
     expect(evaluateChildReschedule(task, '2026-12-25T10:30:00.000Z', atExactBoundary)).toEqual({
+      allowed: true,
+      onTimeBonusEligible: true,
+    });
+
+    // 29m59s before start: inside lock window, postponing forfeits bonus
+    const insideLock = new Date('2026-12-25T09:30:01.000Z');
+    expect(evaluateChildReschedule(task, '2026-12-25T10:30:00.000Z', insideLock)).toEqual({
+      allowed: true,
+      onTimeBonusEligible: false,
+    });
+
+    // Already past plannedStartAt (now > plannedStartAt): postponing allowed before deadline, forfeits bonus
+    const afterStart = new Date('2026-12-25T10:15:00.000Z');
+    expect(evaluateChildReschedule(task, '2026-12-25T10:45:00.000Z', afterStart)).toEqual({
       allowed: true,
       onTimeBonusEligible: false,
     });
@@ -54,14 +68,18 @@ describe('Schedule rules (Asia/Shanghai timezone)', () => {
     // Already forfeited bonus cannot be restored by moving earlier
     const forfeitedTask = { ...task, on_time_bonus_eligible: 0 };
     expect(
-      evaluateChildReschedule(forfeitedTask, '2026-12-25T09:50:00.000Z', atExactBoundary),
+      evaluateChildReschedule(forfeitedTask, '2026-12-25T09:50:00.000Z', insideLock),
     ).toEqual({
       allowed: true,
       onTimeBonusEligible: false,
     });
 
-    // Invalid ISO timestamp is rejected
+    // Invalid ISO strings (no timezone offset, calendar rollover) are rejected
     expect(evaluateChildReschedule(task, 'invalid-iso', beforeLock).allowed).toBe(false);
+    expect(evaluateChildReschedule(task, '2026-12-25T18:00:00', beforeLock).allowed).toBe(false);
+    expect(evaluateChildReschedule(task, '2026-02-30T10:00:00+08:00', beforeLock).allowed).toBe(
+      false,
+    );
   });
 });
 
@@ -413,5 +431,161 @@ describe('Task creation & child 30-min reschedule lock', () => {
       tasks: [],
       reworkTasks: [],
     });
+  });
+
+  it('keeps GET /api/tasks/today?date=... strictly read-only for non-today dates', async () => {
+    const tplRes = await request(app)
+      .post('/api/templates')
+      .set('Authorization', `Bearer ${parentToken}`)
+      .send({
+        title: '每日阅读',
+        verificationType: 'habit_checkin',
+        focusMode: 'offscreen_timer',
+        timingSemantic: 'duration_target',
+        estimatedMinutes: 30,
+        baseBeads: 10,
+        latestDeadlineHhmm: '21:00',
+        isDailyRepeat: true,
+        active: true,
+      });
+    expect(tplRes.status).toBe(201);
+
+    events.length = 0;
+    const futureRes = await request(app).get('/api/tasks/today?date=2099-01-01');
+    expect(futureRes.status).toBe(200);
+    expect(futureRes.body.date).toBe('2099-01-01');
+    expect(futureRes.body.tasks).toEqual([]);
+    expect(events).toEqual([]);
+
+    const futureCount = db
+      .prepare('SELECT COUNT(*) AS count FROM task_instances WHERE scheduled_date = ?')
+      .get('2099-01-01') as { count: number };
+    expect(futureCount.count).toBe(0);
+  });
+
+  it('rejects timezone-less and calendar-rollover ISO timestamps with 400', async () => {
+    const noOffsetCreate = await request(app)
+      .post('/api/tasks')
+      .set('Authorization', `Bearer ${parentToken}`)
+      .send({
+        title: '无时区任务',
+        verificationType: 'habit_checkin',
+        focusMode: 'offscreen_timer',
+        timingSemantic: 'duration_target',
+        estimatedMinutes: 20,
+        baseBeads: 5,
+        latestDeadlineAt: '2026-12-25T18:00:00',
+      });
+    expect(noOffsetCreate.status).toBe(400);
+
+    const rolloverCreate = await request(app)
+      .post('/api/tasks')
+      .set('Authorization', `Bearer ${parentToken}`)
+      .send({
+        title: '无效日期任务',
+        verificationType: 'habit_checkin',
+        focusMode: 'offscreen_timer',
+        timingSemantic: 'duration_target',
+        estimatedMinutes: 20,
+        baseBeads: 5,
+        latestDeadlineAt: '2026-02-30T10:00:00+08:00',
+      });
+    expect(rolloverCreate.status).toBe(400);
+
+    const validTask = await createTaskAsParent({
+      title: '合法任务',
+      verificationType: 'habit_checkin',
+      focusMode: 'offscreen_timer',
+      timingSemantic: 'duration_target',
+      estimatedMinutes: 20,
+      baseBeads: 5,
+      latestDeadlineAt: '2026-12-25T21:00:00+08:00',
+    });
+
+    const badChildStart = await request(app)
+      .patch(`/api/tasks/${validTask.id}/child-schedule`)
+      .send({ plannedStartAt: '2026-12-25T18:00:00' });
+    expect(badChildStart.status).toBe(400);
+
+    const badParentStart = await request(app)
+      .patch(`/api/tasks/${validTask.id}/parent-reschedule`)
+      .set('Authorization', `Bearer ${parentToken}`)
+      .send({ plannedStartAt: '2026-02-30T10:00:00+08:00' });
+    expect(badParentStart.status).toBe(400);
+  });
+
+  it('guards parent reschedule by status and preserves onTimeBonusEligible on deadline-only update', async () => {
+    const task = await createTaskAsParent({
+      title: '数学作业',
+      verificationType: 'quality_review',
+      focusMode: 'desktop_companion',
+      timingSemantic: 'deliverable',
+      estimatedMinutes: 30,
+      baseBeads: 12,
+      plannedStartAt: parseShanghaiDateTime('2026-12-25', '18:00').toISOString(),
+      latestDeadlineAt: parseShanghaiDateTime('2026-12-25', '20:00').toISOString(),
+    });
+
+    // Child postpones inside lock window -> forfeits onTimeBonusEligible
+    currentNow = parseShanghaiDateTime('2026-12-25', '17:45');
+    const childPostpone = await request(app)
+      .patch(`/api/tasks/${task.id}/child-schedule`)
+      .send({ plannedStartAt: parseShanghaiDateTime('2026-12-25', '18:30').toISOString() });
+    expect(childPostpone.status).toBe(200);
+    expect(childPostpone.body.onTimeBonusEligible).toBe(false);
+
+    // Parent extends ONLY latestDeadlineAt -> preserves existing onTimeBonusEligible=false
+    const deadlineOnly = await request(app)
+      .patch(`/api/tasks/${task.id}/parent-reschedule`)
+      .set('Authorization', `Bearer ${parentToken}`)
+      .send({ latestDeadlineAt: parseShanghaiDateTime('2026-12-25', '21:00').toISOString() });
+    expect(deadlineOnly.status).toBe(200);
+    expect(deadlineOnly.body.onTimeBonusEligible).toBe(false);
+
+    // Parent passing the exact same plannedStartAt with deadline change also preserves false
+    const sameStart = await request(app)
+      .patch(`/api/tasks/${task.id}/parent-reschedule`)
+      .set('Authorization', `Bearer ${parentToken}`)
+      .send({
+        plannedStartAt: parseShanghaiDateTime('2026-12-25', '18:30').toISOString(),
+        latestDeadlineAt: parseShanghaiDateTime('2026-12-25', '21:30').toISOString(),
+      });
+    expect(sameStart.status).toBe(200);
+    expect(sameStart.body.onTimeBonusEligible).toBe(false);
+
+    // Parent explicitly resetting bonus restores onTimeBonusEligible=true
+    const explicitReset = await request(app)
+      .patch(`/api/tasks/${task.id}/parent-reschedule`)
+      .set('Authorization', `Bearer ${parentToken}`)
+      .send({
+        latestDeadlineAt: parseShanghaiDateTime('2026-12-25', '21:45').toISOString(),
+        resetBonusEligible: true,
+      });
+    expect(explicitReset.status).toBe(200);
+    expect(explicitReset.body.onTimeBonusEligible).toBe(true);
+
+    // buffer_active is allowed
+    db.prepare("UPDATE task_instances SET status = 'buffer_active' WHERE id = ?").run(task.id);
+    const bufferRes = await request(app)
+      .patch(`/api/tasks/${task.id}/parent-reschedule`)
+      .set('Authorization', `Bearer ${parentToken}`)
+      .send({ plannedStartAt: parseShanghaiDateTime('2026-12-25', '19:00').toISOString() });
+    expect(bufferRes.status).toBe(200);
+
+    // Non-schedulable statuses are rejected with 400
+    for (const status of [
+      'completed',
+      'submitted_precredited',
+      'missed',
+      'focusing',
+      'focus_paused',
+    ]) {
+      db.prepare('UPDATE task_instances SET status = ? WHERE id = ?').run(status, task.id);
+      const blocked = await request(app)
+        .patch(`/api/tasks/${task.id}/parent-reschedule`)
+        .set('Authorization', `Bearer ${parentToken}`)
+        .send({ plannedStartAt: parseShanghaiDateTime('2026-12-25', '19:15').toISOString() });
+      expect(blocked.status).toBe(400);
+    }
   });
 });

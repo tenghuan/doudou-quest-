@@ -6,6 +6,8 @@ export const DEFAULT_LEAD_MINUTES = 60;
 
 const DATE_STR_RE = /^\d{4}-\d{2}-\d{2}$/;
 const HHMM_RE = /^([01]\d|2[0-3]):([0-5]\d)$/;
+const STRICT_ISO_RE =
+  /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(Z|([+-])(\d{2}):(\d{2}))$/;
 
 const shanghaiDateFormatter = new Intl.DateTimeFormat('en-CA', {
   timeZone: SHANGHAI_TIME_ZONE,
@@ -117,19 +119,60 @@ export function parseShanghaiDateTime(dateStr: string, hhmm: string): Date {
   return parsed;
 }
 
+export function parseStrictIsoTimestamp(value: string): Date | null {
+  const trimmed = value.trim();
+  const match = STRICT_ISO_RE.exec(trimmed);
+  if (!match) {
+    return null;
+  }
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hour = Number(match[4]);
+  const minute = Number(match[5]);
+  const second = match[6] !== undefined ? Number(match[6]) : 0;
+  const tz = match[7];
+
+  if (month < 1 || month > 12 || day < 1 || day > 31) {
+    return null;
+  }
+  if (hour > 23 || minute > 59 || second > 59) {
+    return null;
+  }
+  if (tz !== 'Z') {
+    const offsetHour = Number(match[9]);
+    const offsetMinute = Number(match[10]);
+    if (offsetHour > 23 || offsetMinute > 59) {
+      return null;
+    }
+  }
+
+  const calendarCheck = new Date(Date.UTC(year, month - 1, day, hour, minute, second));
+  if (
+    calendarCheck.getUTCFullYear() !== year ||
+    calendarCheck.getUTCMonth() !== month - 1 ||
+    calendarCheck.getUTCDate() !== day
+  ) {
+    return null;
+  }
+
+  const parsed = new Date(trimmed);
+  return Number.isNaN(parsed.getTime()) ? null : parsed;
+}
+
 export function computeDefaultPlannedStart(
   latestDeadlineIso: string,
   estimatedMinutes: number,
 ): string {
-  const deadlineMs = Date.parse(latestDeadlineIso);
-  if (Number.isNaN(deadlineMs)) {
+  const deadline = parseStrictIsoTimestamp(latestDeadlineIso);
+  if (!deadline) {
     throw new Error(`无效的最晚截止时间: ${latestDeadlineIso}`);
   }
   if (!Number.isFinite(estimatedMinutes) || estimatedMinutes < 0) {
     throw new Error(`无效的预计时长: ${estimatedMinutes}`);
   }
   const leadMs = (estimatedMinutes + DEFAULT_LEAD_MINUTES) * 60 * 1000;
-  return new Date(deadlineMs - leadMs).toISOString();
+  return new Date(deadline.getTime() - leadMs).toISOString();
 }
 
 export function evaluateChildReschedule(
@@ -138,25 +181,29 @@ export function evaluateChildReschedule(
   now: Date,
 ): ChildRescheduleEvaluation {
   const existingEligible = Boolean(task.on_time_bonus_eligible);
-  const newStartMs = Date.parse(newPlannedStartIso);
-  if (Number.isNaN(newStartMs)) {
+  const newStart = parseStrictIsoTimestamp(newPlannedStartIso);
+  if (!newStart) {
     return {
       allowed: false,
-      reason: '计划开始时间格式无效',
+      reason: '计划开始时间格式无效，须为包含时区的 ISO-8601 时间',
       onTimeBonusEligible: existingEligible,
     };
   }
 
-  const currentStartMs = Date.parse(task.planned_start_at);
-  const latestDeadlineMs = Date.parse(task.latest_deadline_at);
+  const currentStart = parseStrictIsoTimestamp(task.planned_start_at);
+  const latestDeadline = parseStrictIsoTimestamp(task.latest_deadline_at);
   const nowMs = now.getTime();
-  if (Number.isNaN(currentStartMs) || Number.isNaN(latestDeadlineMs) || Number.isNaN(nowMs)) {
+  if (!currentStart || !latestDeadline || Number.isNaN(nowMs)) {
     return {
       allowed: false,
       reason: '任务时间信息异常，无法调整',
       onTimeBonusEligible: existingEligible,
     };
   }
+
+  const newStartMs = newStart.getTime();
+  const currentStartMs = currentStart.getTime();
+  const latestDeadlineMs = latestDeadline.getTime();
 
   if (newStartMs > latestDeadlineMs) {
     return {
@@ -166,7 +213,7 @@ export function evaluateChildReschedule(
     };
   }
 
-  const inLockWindow = nowMs >= currentStartMs - LOCK_WINDOW_MS;
+  const inLockWindow = nowMs > currentStartMs - LOCK_WINDOW_MS;
   if (inLockWindow && newStartMs > currentStartMs) {
     return {
       allowed: true,

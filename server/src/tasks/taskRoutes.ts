@@ -57,6 +57,7 @@ export function createTaskRouter(taskService: TaskService, pinAuth: PinAuth): Ro
         String(req.params.id),
         body.plannedStartAt,
         body.latestDeadlineAt,
+        body.resetBonusEligible,
       );
       res.status(200).json(task);
     } catch (err) {
