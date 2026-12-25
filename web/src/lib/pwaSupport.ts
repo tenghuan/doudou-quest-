@@ -20,11 +20,13 @@ export interface PushManagerLike {
 }
 
 export interface ServiceWorkerRegistrationLike {
+  active?: unknown;
   pushManager?: PushManagerLike;
 }
 
 export interface ServiceWorkerContainerLike {
   register(scriptURL: string): Promise<ServiceWorkerRegistrationLike>;
+  ready?: Promise<ServiceWorkerRegistrationLike>;
 }
 
 export interface NotificationLike {
@@ -179,7 +181,11 @@ export async function subscribeChildPush(
     const registration = await target.navigator.serviceWorker.register(
       options.swPath ?? '/sw.js',
     );
-    const pushManager = registration.pushManager;
+    const activeRegistration =
+      registration.active || !target.navigator.serviceWorker.ready
+        ? registration
+        : await target.navigator.serviceWorker.ready;
+    const pushManager = activeRegistration.pushManager;
     if (!pushManager) {
       return {
         ok: false,

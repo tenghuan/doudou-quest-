@@ -171,6 +171,74 @@ describe('PWA graceful degradation under HTTP transition', () => {
     );
   });
 
+  it('waits for serviceWorker.ready when register() resolves before activation', async () => {
+    const callOrder: string[] = [];
+    const subscription = {
+      endpoint: 'https://push.example.com/sub/ready',
+      toJSON: () => ({
+        endpoint: 'https://push.example.com/sub/ready',
+        keys: { p256dh: 'p256dh-ready', auth: 'auth-ready' },
+      }),
+    };
+    const unreadyPushManager = {
+      getSubscription: vi.fn().mockRejectedValue(new Error('no active Service Worker')),
+      subscribe: vi.fn().mockRejectedValue(new Error('no active Service Worker')),
+    };
+    const readyPushManager = {
+      getSubscription: vi.fn().mockResolvedValue(null),
+      subscribe: vi.fn().mockImplementation(async () => {
+        callOrder.push('ready.subscribe');
+        return subscription;
+      }),
+    };
+    const register = vi.fn().mockImplementation(async () => {
+      callOrder.push('register');
+      return { active: null, pushManager: unreadyPushManager };
+    });
+    const ready = Promise.resolve({
+      active: { state: 'activated' },
+      pushManager: readyPushManager,
+    });
+    const requestPermission = vi.fn().mockImplementation(async () => {
+      callOrder.push('requestPermission');
+      return 'granted' as NotificationPermission;
+    });
+
+    const httpsWin: WindowLike = {
+      isSecureContext: true,
+      PushManager: function PushManager() {} as unknown as WindowLike['PushManager'],
+      Notification: {
+        permission: 'default',
+        requestPermission,
+      },
+      navigator: {
+        serviceWorker: { register, ready },
+      },
+    };
+
+    const vapidKey = createFakeVapidKey([4, 11, 22, 33]);
+    const fetchFn = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({ publicKey: vapidKey }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({ ok: true, id: 'sub-2', role: 'child', endpoint: subscription.endpoint }),
+      });
+
+    const result = await subscribeChildPush({ win: httpsWin, fetchFn: fetchFn as unknown as typeof fetch });
+    expect(result).toEqual({ ok: true });
+    expect(unreadyPushManager.getSubscription).not.toHaveBeenCalled();
+    expect(unreadyPushManager.subscribe).not.toHaveBeenCalled();
+    expect(readyPushManager.getSubscription).toHaveBeenCalledTimes(1);
+    expect(readyPushManager.subscribe).toHaveBeenCalledTimes(1);
+    expect(callOrder).toEqual(['requestPermission', 'register', 'ready.subscribe']);
+  });
+
   it('returns ok: false cleanly when notification permission is denied', async () => {
     const register = vi.fn();
     const httpsWin: WindowLike = {
