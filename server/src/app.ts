@@ -3,17 +3,30 @@ import express, { type Express } from 'express';
 import type Database from 'better-sqlite3';
 import type { RealtimeEvent } from '@doudou/shared';
 import { createAuthRouter } from './auth/authRoutes';
-import { createPinAuth } from './auth/pinAuth';
-import { createBeadCanvasService } from './beads/beadCanvasService';
+import { createPinAuth, type PinAuth } from './auth/pinAuth';
+import { createBeadCanvasService, type BeadCanvasService } from './beads/beadCanvasService';
 import { createBeadRouter } from './beads/beadRoutes';
-import { createBeadWallet } from './beads/beadWallet';
+import { createBeadWallet, type BeadWallet } from './beads/beadWallet';
 import { createFocusRouter } from './focus/focusRoutes';
-import { createFocusService } from './focus/focusService';
+import { createFocusService, type FocusService } from './focus/focusService';
+import { createScheduler, type Scheduler } from './realtime/scheduler';
+import {
+  createWebPushService,
+  PushValidationError,
+  type PushSender,
+  type WebPushService,
+} from './realtime/webPush';
+import { createWsHub, type WsHub } from './realtime/wsHub';
 import { createTaskRouter, createTemplateRouter } from './tasks/taskRoutes';
-import { createTaskService } from './tasks/taskService';
+import { createTaskService, type TaskService } from './tasks/taskService';
 import { createUploadRouter } from './verification/uploadMiddleware';
 import { createVerificationRouter } from './verification/verificationRoutes';
-import { createVerificationService } from './verification/verificationService';
+import {
+  createVerificationService,
+  type VerificationService,
+} from './verification/verificationService';
+import { createWishRouter } from './wishes/wishRoutes';
+import { createWishService, type WishService } from './wishes/wishService';
 
 export interface AppDeps {
   db: Database.Database;
@@ -21,9 +34,28 @@ export interface AppDeps {
   now?: () => Date;
   onEvent?: (event: RealtimeEvent) => void;
   dataDir?: string;
+  vapidPublicKey?: string;
+  vapidPrivateKey?: string;
+  vapidSubject?: string;
+  pushSender?: PushSender;
+  schedulerIntervalMs?: number;
 }
 
-export function createApp(deps: AppDeps): Express {
+export interface AppContext {
+  app: Express;
+  pinAuth: PinAuth;
+  taskService: TaskService;
+  focusService: FocusService;
+  beadWallet: BeadWallet;
+  beadCanvasService: BeadCanvasService;
+  verificationService: VerificationService;
+  wishService: WishService;
+  webPush: WebPushService;
+  wsHub: WsHub;
+  scheduler: Scheduler;
+}
+
+export function createAppContext(deps: AppDeps): AppContext {
   const app = express();
   app.use(express.json({ limit: '2mb' }));
 
@@ -32,29 +64,120 @@ export function createApp(deps: AppDeps): Express {
   const uploadsDir = path.join(dataDir, 'uploads');
 
   const pinAuth = createPinAuth(deps.db, deps.defaultPin ?? '2026', now);
-  const taskService = createTaskService(deps.db, { now, onEvent: deps.onEvent });
-  const focusService = createFocusService(deps.db, { now, onEvent: deps.onEvent });
+  const webPush = createWebPushService(deps.db, {
+    vapidPublicKey: deps.vapidPublicKey,
+    vapidPrivateKey: deps.vapidPrivateKey,
+    vapidSubject: deps.vapidSubject,
+    now,
+    sender: deps.pushSender,
+  });
+
+  let wsHub: WsHub | null = null;
+  const broadcastEvent = (event: RealtimeEvent) => {
+    deps.onEvent?.(event);
+    wsHub?.broadcast(event);
+  };
+  const dispatchServiceEvent = (event: RealtimeEvent) => {
+    broadcastEvent(event);
+    if (event.type === 'parent_praise' || event.type === 'parent_nudge') {
+      const title = event.type === 'parent_praise' ? '家长给你点了个赞 ✨' : '家长发来一条提醒';
+      void webPush
+        .sendToChild({
+          title,
+          body: event.message ?? '',
+          url: '/child',
+          tag: event.taskId ? `${event.type}:${event.taskId}` : event.type,
+        })
+        .catch((err) => {
+          console.error('[webPush] 发送互动通知失败:', err);
+        });
+    }
+  };
+
+  const taskService = createTaskService(deps.db, { now, onEvent: dispatchServiceEvent });
+  const focusService = createFocusService(deps.db, { now, onEvent: dispatchServiceEvent });
   const beadWallet = createBeadWallet(deps.db, { now });
   const beadCanvasService = createBeadCanvasService(deps.db, beadWallet, { now });
   const verificationService = createVerificationService(deps.db, {
     focusService,
     beadWallet,
     now,
-    onEvent: deps.onEvent,
+    onEvent: dispatchServiceEvent,
+  });
+  const wishService = createWishService(deps.db, {
+    beadWallet,
+    now,
+    onEvent: dispatchServiceEvent,
+  });
+
+  wsHub = createWsHub({
+    db: deps.db,
+    pinAuth,
+    focusService,
+    now,
+  });
+  const scheduler = createScheduler({
+    db: deps.db,
+    taskService,
+    focusService,
+    webPush,
+    now,
+    onEvent: broadcastEvent,
+    intervalMs: deps.schedulerIntervalMs,
   });
 
   app.get('/api/health', (_req, res) => {
     res.status(200).json({ ok: true });
   });
 
+  app.get('/api/status/live', (_req, res) => {
+    res.status(200).json(wsHub!.getLiveStatus());
+  });
+
+  app.get('/api/push/vapid-public-key', (_req, res) => {
+    res.status(200).json({ publicKey: webPush.getPublicKey() });
+  });
+
+  app.post('/api/push/subscribe', (req, res) => {
+    try {
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const saved = webPush.saveSubscription(body.role, body.subscription);
+      res.status(201).json(saved);
+    } catch (err) {
+      if (err instanceof PushValidationError) {
+        res.status(err.status).json({ error: err.message });
+        return;
+      }
+      console.error('[push]', err);
+      res.status(500).json({ error: '服务器内部错误' });
+    }
+  });
+
   app.use('/uploads', express.static(uploadsDir));
   app.use('/api/uploads', createUploadRouter(uploadsDir));
   app.use('/api/auth', createAuthRouter(pinAuth));
   app.use('/api/beads', createBeadRouter(beadWallet, beadCanvasService));
+  app.use('/api/wishes', createWishRouter(wishService, pinAuth));
   app.use('/api/tasks', createTaskRouter(taskService, pinAuth));
   app.use('/api/tasks', createFocusRouter(focusService));
   app.use('/api/tasks', createVerificationRouter(verificationService, pinAuth));
   app.use('/api/templates', createTemplateRouter(taskService, pinAuth));
 
-  return app;
+  return {
+    app,
+    pinAuth,
+    taskService,
+    focusService,
+    beadWallet,
+    beadCanvasService,
+    verificationService,
+    wishService,
+    webPush,
+    wsHub,
+    scheduler,
+  };
+}
+
+export function createApp(deps: AppDeps): Express {
+  return createAppContext(deps).app;
 }
