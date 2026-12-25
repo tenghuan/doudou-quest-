@@ -122,7 +122,7 @@ function mapTemplateRow(row: TaskTemplateRow): TaskTemplateDTO {
   };
 }
 
-function mapTaskRow(row: TaskRow): TaskInstanceDTO {
+export function mapTaskRow(row: TaskRow): TaskInstanceDTO {
   return {
     id: row.id,
     templateId: row.template_id,
