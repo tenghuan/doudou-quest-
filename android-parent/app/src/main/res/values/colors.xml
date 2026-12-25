@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="cream">#FBF7F2</color>
+    <color name="cream_deep">#F2EBE1</color>
+    <color name="paper">#FFFDF9</color>
+    <color name="lavender">#DFD8EE</color>
+    <color name="lavender_deep">#ABA0CB</color>
+    <color name="mint">#D3E7DF</color>
+    <color name="mint_deep">#8FBCA9</color>
+    <color name="blush_deep">#E2AAB6</color>
+    <color name="ink">#3A3438</color>
+    <color name="ink_muted">#766D72</color>
+    <color name="line">#E7DDD2</color>
+    <color name="error_text">#A44A5B</color>
+</resources>

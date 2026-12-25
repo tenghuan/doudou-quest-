@@ -23,7 +23,7 @@ const webIndexHtml = path.join(webDistDir, 'index.html');
 if (fs.existsSync(webIndexHtml)) {
   ctx.app.use(express.static(webDistDir));
   ctx.app.get(/^\/(child|parent)(\/.*)?$/, (_req, res) => {
-    res.sendFile(webIndexHtml);
+    res.sendFile('index.html', { root: webDistDir });
   });
 }
 
