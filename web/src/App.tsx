@@ -6,18 +6,11 @@ import {
   LayoutDashboard,
   Timer,
 } from 'lucide-react';
+import { BeadCanvasPage } from './child/beads/BeadCanvasPage';
 import { ChildLayout } from './child/ChildLayout';
 import { FocusModePage } from './child/focus/FocusModePage';
 import { TodayPlanPage } from './child/TodayPlanPage';
-
-function ChildPlaceholder({ title, description }: { title: string; description: string }) {
-  return (
-    <div className="paper-card space-y-2 p-6">
-      <h2 className="text-lg font-semibold text-ink">{title}</h2>
-      <p className="text-sm leading-relaxed text-ink-muted">{description}</p>
-    </div>
-  );
-}
+import { ChildWishlistPage } from './child/wishes/ChildWishlistPage';
 
 function ParentShell({ title, description }: { title: string; description: string }) {
   return (
@@ -84,24 +77,8 @@ export function App() {
         <Route path="/child" element={<ChildLayout />}>
           <Route index element={<TodayPlanPage />} />
           <Route path="focus/:taskId" element={<FocusModePage />} />
-          <Route
-            path="beads"
-            element={
-              <ChildPlaceholder
-                title="拼豆画板"
-                description="互动拼豆画板与画廊占位（将在任务 9 中接入）。"
-              />
-            }
-          />
-          <Route
-            path="wishes"
-            element={
-              <ChildPlaceholder
-                title="心愿清单"
-                description="许愿、置顶进度与兑换申请占位（将在任务 9 中接入）。"
-              />
-            }
-          />
+          <Route path="beads" element={<BeadCanvasPage />} />
+          <Route path="wishes" element={<ChildWishlistPage />} />
         </Route>
         <Route
           path="/parent"

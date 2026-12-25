@@ -1,0 +1,566 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import type { CanvasProgressDTO, RealtimeEvent, WishDTO } from '@doudou/shared';
+import {
+  api,
+  type CanvasStateResponse,
+  type ListWishesResponse,
+  type PerlerPatternDTO,
+} from '../lib/api';
+import { ChildLayout } from './ChildLayout';
+import { BeadCanvasPage } from './beads/BeadCanvasPage';
+import { ChildWishlistPage } from './wishes/ChildWishlistPage';
+
+const wsAnyHandlers = new Set<(event: RealtimeEvent) => void>();
+
+vi.mock('../lib/wsClient', () => ({
+  createWsClient: vi.fn(() => ({
+    on: () => () => {},
+    onAny: (handler: (event: RealtimeEvent) => void) => {
+      wsAnyHandlers.add(handler);
+      return () => wsAnyHandlers.delete(handler);
+    },
+    onStateChange: () => () => {},
+    getState: () => 'open',
+    close: vi.fn(),
+  })),
+}));
+
+vi.mock('../lib/pwaSupport', () => ({
+  getPwaCapabilities: () => ({
+    isSecureContext: false,
+    canPush: false,
+    canWakeLock: false,
+    isStandalone: false,
+    statusHint: 'HTTP 过渡提示',
+  }),
+  subscribeChildPush: vi.fn(),
+}));
+
+const mockCompressImage = vi.fn(async (file: File) => new Blob([file], { type: 'image/jpeg' }));
+vi.mock('../lib/imageCompress', () => ({
+  compressImage: (file: File) => mockCompressImage(file),
+}));
+
+function emitWsEvent(event: RealtimeEvent) {
+  wsAnyHandlers.forEach((fn) => fn(event));
+}
+
+function makeSimplePattern(id: string, title: string, rows: string[]): PerlerPatternDTO {
+  const palette = {
+    P: { hex: '#F4B6C2', label: '樱粉' },
+    C: { hex: '#FFF5EC', label: '奶白' },
+    G: { hex: '#A8D1B5', label: '薄荷绿' },
+  };
+  const cells: PerlerPatternDTO['cells'] = [];
+  for (let y = 0; y < rows.length; y += 1) {
+    for (let x = 0; x < rows[y].length; x += 1) {
+      const ch = rows[y][x];
+      if (ch === '.') continue;
+      const entry = palette[ch as keyof typeof palette];
+      cells.push({ x, y, colorKey: ch, hex: entry.hex, label: entry.label });
+    }
+  }
+  return {
+    id,
+    title,
+    width: rows[0]?.length ?? 0,
+    height: rows.length,
+    palette,
+    rows,
+    totalCells: cells.length,
+    cells,
+  };
+}
+
+const PATTERN_HEART = makeSimplePattern('mini-heart', '小爱心', [
+  'P.P',
+  'PPP',
+  '.P.',
+]); // 6 cells: (0,0),(2,0),(0,1),(1,1),(2,1),(1,2)
+
+const PATTERN_STAR = makeSimplePattern('mini-star', '小星星', [
+  '.C.',
+  'CCC',
+  '.C.',
+]); // 5 cells
+
+const PATTERN_LEAF = makeSimplePattern('mini-leaf', '小叶子', [
+  '.G',
+  'GG',
+]); // 3 cells
+
+function makeCanvasState(overrides: Partial<CanvasStateResponse> = {}): CanvasStateResponse {
+  const activeProgress: CanvasProgressDTO = {
+    patternId: PATTERN_HEART.id,
+    placedCells: [{ x: 0, y: 0, sparkle: true }],
+    completedAt: null,
+    isActive: true,
+    updatedAt: '2026-12-25T10:00:00+08:00',
+  };
+  const completedLeaf: CanvasProgressDTO = {
+    patternId: PATTERN_LEAF.id,
+    placedCells: [
+      { x: 1, y: 0, sparkle: true },
+      { x: 0, y: 1, sparkle: false },
+      { x: 1, y: 1, sparkle: true },
+    ],
+    completedAt: '2026-12-24T19:30:00+08:00',
+    isActive: false,
+    updatedAt: '2026-12-24T19:30:00+08:00',
+  };
+  return {
+    wallet: {
+      totalBaseBeadsEarned: 10,
+      totalRareBeadsEarned: 4,
+      placedBaseBeads: 2,
+      placedRareBeads: 2,
+      availableBaseBeads: 8,
+      availableRareBeads: 2,
+      totalWishPointsEarned: 35,
+      spentWishPoints: 0,
+      rolledBackWishPoints: 0,
+      wishPointsBalance: 35,
+    },
+    patterns: [PATTERN_HEART, PATTERN_STAR, PATTERN_LEAF],
+    activePatternId: PATTERN_HEART.id,
+    activeProgress,
+    progressList: [activeProgress, completedLeaf],
+    gallery: [completedLeaf],
+    ...overrides,
+  };
+}
+
+function makeWish(overrides: Partial<WishDTO> = {}): WishDTO {
+  return {
+    id: 'wish-1',
+    title: '奶油风贴纸套装',
+    note: '想要淡紫色系列',
+    imageUrl: null,
+    status: 'approved',
+    costPoints: 40,
+    parentNote: null,
+    isPinned: false,
+    createdAt: '2026-12-20T10:00:00+08:00',
+    reviewedAt: '2026-12-20T11:00:00+08:00',
+    redeemedAt: null,
+    fulfilledAt: null,
+    ...overrides,
+  };
+}
+
+function renderBeadsRoute() {
+  return render(
+    <MemoryRouter initialEntries={['/child/beads']}>
+      <Routes>
+        <Route path="/child" element={<ChildLayout />}>
+          <Route path="beads" element={<BeadCanvasPage />} />
+        </Route>
+      </Routes>
+    </MemoryRouter>,
+  );
+}
+
+function renderWishesRoute() {
+  return render(
+    <MemoryRouter initialEntries={['/child/wishes']}>
+      <Routes>
+        <Route path="/child" element={<ChildLayout />}>
+          <Route path="wishes" element={<ChildWishlistPage />} />
+        </Route>
+      </Routes>
+    </MemoryRouter>,
+  );
+}
+
+describe('Perler-bead canvas and child wishlist UI', () => {
+  beforeEach(() => {
+    wsAnyHandlers.clear();
+    mockCompressImage.mockClear();
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+  });
+
+  it('renders pegboard cells, places available beads on click, and updates remaining pouch count without changing wish points', async () => {
+    const initialState = makeCanvasState();
+    vi.spyOn(api, 'getBeadState').mockResolvedValue(initialState);
+
+    const nextProgress: CanvasProgressDTO = {
+      ...initialState.activeProgress!,
+      placedCells: [
+        { x: 0, y: 0, sparkle: true },
+        { x: 2, y: 0, sparkle: false },
+      ],
+    };
+    const nextState: CanvasStateResponse = {
+      ...initialState,
+      wallet: {
+        ...initialState.wallet,
+        placedBaseBeads: 3,
+        availableBaseBeads: 7,
+        wishPointsBalance: 35,
+      },
+      activeProgress: nextProgress,
+      progressList: [nextProgress, initialState.gallery[0]],
+    };
+    const placeSpy = vi.spyOn(api, 'placeBeads').mockResolvedValue({
+      patternId: PATTERN_HEART.id,
+      placedCells: nextProgress.placedCells,
+      completedAt: null,
+      completedNow: false,
+      state: nextState,
+    });
+
+    renderBeadsRoute();
+
+    // Pouch stats & reassuring badge
+    expect(await screen.findByRole('heading', { name: '小爱心', level: 2 })).toBeInTheDocument();
+    expect(
+      screen.getByText('拼图只用豆袋里的拼豆，不会扣除心愿积分（当前心愿积分：35）'),
+    ).toBeInTheDocument();
+    expect(screen.getByTestId('pouch-base-count')).toHaveTextContent('8');
+    expect(screen.getByTestId('pouch-rare-count')).toHaveTextContent('2');
+    expect(screen.getByText('1 / 6')).toBeInTheDocument();
+
+    // Already placed sparkle bead shows sparkle attribute
+    expect(screen.getByTestId('peg-placed-0-0')).toHaveAttribute('data-sparkle', 'true');
+
+    // Click an unfilled peg slot (2, 0)
+    fireEvent.click(screen.getByTestId('peg-2-0'));
+
+    await waitFor(() => {
+      expect(placeSpy).toHaveBeenCalledWith([{ x: 2, y: 0, sparkle: false }], PATTERN_HEART.id);
+    });
+
+    expect(await screen.findByTestId('peg-placed-2-0')).toBeInTheDocument();
+    expect(screen.getByTestId('pouch-base-count')).toHaveTextContent('7');
+    expect(screen.getByTestId('pouch-rare-count')).toHaveTextContent('2');
+    expect(screen.getByText('2 / 6')).toBeInTheDocument();
+    // Wish points remain unchanged
+    expect(
+      screen.getByText('拼图只用豆袋里的拼豆，不会扣除心愿积分（当前心愿积分：35）'),
+    ).toBeInTheDocument();
+  });
+
+  it('supports batch fill button to finish a pattern and switches to gallery tab showing completed artwork', async () => {
+    const initialState = makeCanvasState({
+      wallet: {
+        totalBaseBeadsEarned: 10,
+        totalRareBeadsEarned: 4,
+        placedBaseBeads: 2,
+        placedRareBeads: 2,
+        availableBaseBeads: 8,
+        availableRareBeads: 2,
+        totalWishPointsEarned: 35,
+        spentWishPoints: 0,
+        rolledBackWishPoints: 0,
+        wishPointsBalance: 35,
+      },
+    });
+    vi.spyOn(api, 'getBeadState').mockResolvedValue(initialState);
+
+    const completedHeart: CanvasProgressDTO = {
+      patternId: PATTERN_HEART.id,
+      placedCells: [
+        { x: 0, y: 0, sparkle: true },
+        { x: 2, y: 0, sparkle: false },
+        { x: 0, y: 1, sparkle: false },
+        { x: 1, y: 1, sparkle: false },
+        { x: 2, y: 1, sparkle: false },
+        { x: 1, y: 2, sparkle: false },
+      ],
+      completedAt: '2026-12-25T18:00:00+08:00',
+      isActive: false,
+      updatedAt: '2026-12-25T18:00:00+08:00',
+    };
+
+    const placeSpy = vi.spyOn(api, 'placeBeads').mockResolvedValue({
+      patternId: PATTERN_HEART.id,
+      placedCells: completedHeart.placedCells,
+      completedAt: completedHeart.completedAt,
+      completedNow: true,
+      state: {
+        ...initialState,
+        wallet: {
+          ...initialState.wallet,
+          placedBaseBeads: 7,
+          availableBaseBeads: 3,
+        },
+        activePatternId: null,
+        activeProgress: null,
+        progressList: [completedHeart, initialState.gallery[0]],
+        gallery: [completedHeart, initialState.gallery[0]],
+      },
+    });
+
+    const selectSpy = vi.spyOn(api, 'selectPattern').mockResolvedValue({
+      ...initialState,
+      activePatternId: PATTERN_STAR.id,
+      activeProgress: {
+        patternId: PATTERN_STAR.id,
+        placedCells: [],
+        completedAt: null,
+        isActive: true,
+        updatedAt: '2026-12-25T18:01:00+08:00',
+      },
+      gallery: [completedHeart, initialState.gallery[0]],
+    });
+
+    renderBeadsRoute();
+    await screen.findByRole('heading', { name: '小爱心', level: 2 });
+
+    // Remaining unfilled = 5, available base = 8 -> 一键填 5 颗
+    const batchBtn = screen.getByRole('button', { name: '一键填 5 颗' });
+    fireEvent.click(batchBtn);
+
+    await waitFor(() => {
+      expect(placeSpy).toHaveBeenCalledWith(
+        [
+          { x: 2, y: 0, sparkle: false },
+          { x: 0, y: 1, sparkle: false },
+          { x: 1, y: 1, sparkle: false },
+          { x: 2, y: 1, sparkle: false },
+          { x: 1, y: 2, sparkle: false },
+        ],
+        PATTERN_HEART.id,
+      );
+    });
+
+    expect(await screen.findByText(/作品完成啦/)).toBeInTheDocument();
+
+    // Open Gallery tab
+    fireEvent.click(screen.getByRole('tab', { name: /我的作品墙 \(2\)/ }));
+    const galleryPanel = screen.getByRole('tabpanel');
+    expect(within(galleryPanel).getByText('小叶子')).toBeInTheDocument();
+    expect(within(galleryPanel).getByText(/2 颗闪光豆/)).toBeInTheDocument();
+    expect(within(galleryPanel).getByText(/12月24日/)).toBeInTheDocument();
+
+    // Switch back to canvas tab and choose another unfinished pattern
+    fireEvent.click(screen.getByRole('tab', { name: '拼豆画板' }));
+    fireEvent.click(screen.getByRole('button', { name: /选择图纸 小星星/ }));
+    await waitFor(() => {
+      expect(selectSpy).toHaveBeenCalledWith(PATTERN_STAR.id);
+    });
+  });
+
+  it('auto-switches bead type when active pool hits zero', async () => {
+    const state = makeCanvasState({
+      wallet: {
+        totalBaseBeadsEarned: 2,
+        totalRareBeadsEarned: 4,
+        placedBaseBeads: 2,
+        placedRareBeads: 1,
+        availableBaseBeads: 0,
+        availableRareBeads: 3,
+        totalWishPointsEarned: 15,
+        spentWishPoints: 0,
+        rolledBackWishPoints: 0,
+        wishPointsBalance: 15,
+      },
+    });
+    vi.spyOn(api, 'getBeadState').mockResolvedValue(state);
+    const placeSpy = vi.spyOn(api, 'placeBeads').mockResolvedValue({
+      patternId: PATTERN_HEART.id,
+      placedCells: [
+        { x: 0, y: 0, sparkle: true },
+        { x: 2, y: 0, sparkle: true },
+      ],
+      completedAt: null,
+      completedNow: false,
+      state: {
+        ...state,
+        wallet: {
+          ...state.wallet,
+          placedRareBeads: 2,
+          availableRareBeads: 2,
+        },
+        activeProgress: {
+          ...state.activeProgress!,
+          placedCells: [
+            { x: 0, y: 0, sparkle: true },
+            { x: 2, y: 0, sparkle: true },
+          ],
+        },
+      },
+    });
+
+    renderBeadsRoute();
+    await screen.findByRole('heading', { name: '小爱心', level: 2 });
+
+    const pouchSection = screen.getByRole('region', { name: '拼豆豆袋' });
+    const rareBtn = within(pouchSection).getByRole('button', { name: /闪光豆/ });
+    expect(rareBtn).toHaveAttribute('aria-pressed', 'true');
+
+    fireEvent.click(screen.getByTestId('peg-2-0'));
+    await waitFor(() => {
+      expect(placeSpy).toHaveBeenCalledWith([{ x: 2, y: 0, sparkle: true }], PATTERN_HEART.id);
+    });
+  });
+
+  it('lets child create a new wish with title/note and shows it in 待审核 list, while displaying returned parentNote gently', async () => {
+    const returnedWish = makeWish({
+      id: 'wish-ret',
+      title: '新款盲盒全套',
+      status: 'returned',
+      costPoints: null,
+      parentNote: '全套有点贵哦，要不要先挑一个最喜欢的款式？',
+    });
+
+    vi.spyOn(api, 'getWishes').mockResolvedValue({
+      wishes: [makeWish(), returnedWish],
+      pinnedWish: null,
+      wishPoints: 20,
+    } satisfies ListWishesResponse);
+
+    const createdWish = makeWish({
+      id: 'wish-new',
+      title: '草莓味润唇膏',
+      note: '粉色外壳那一款',
+      imageUrl: '/uploads/lipbalm.jpg',
+      status: 'pending_review',
+      costPoints: null,
+      reviewedAt: null,
+    });
+    const uploadSpy = vi.spyOn(api, 'uploadImage').mockResolvedValue({
+      imageUrl: '/uploads/lipbalm.jpg',
+    });
+    const createSpy = vi.spyOn(api, 'createWish').mockResolvedValue(createdWish);
+
+    renderWishesRoute();
+    expect(await screen.findByText('奶油风贴纸套装')).toBeInTheDocument();
+
+    // Open CreateWishModal
+    fireEvent.click(screen.getByRole('button', { name: /\+\s*许个新心愿/ }));
+    const dialog = screen.getByRole('dialog', { name: '许个新心愿' });
+
+    // Upload optional image
+    const fileInput = within(dialog).getByLabelText(/参考图片/);
+    const file = new File(['img-bytes'], 'lipbalm.png', { type: 'image/png' });
+    fireEvent.change(fileInput, { target: { files: [file] } });
+    await waitFor(() => {
+      expect(mockCompressImage).toHaveBeenCalledWith(file);
+      expect(uploadSpy).toHaveBeenCalled();
+    });
+
+    // Fill title and note
+    fireEvent.change(within(dialog).getByLabelText(/心愿名称/), {
+      target: { value: '草莓味润唇膏' },
+    });
+    fireEvent.change(within(dialog).getByLabelText(/补充说明/), {
+      target: { value: '粉色外壳那一款' },
+    });
+
+    fireEvent.click(within(dialog).getByRole('button', { name: '提交心愿' }));
+
+    await waitFor(() => {
+      expect(createSpy).toHaveBeenCalledWith({
+        title: '草莓味润唇膏',
+        note: '粉色外壳那一款',
+        imageUrl: '/uploads/lipbalm.jpg',
+      });
+    });
+
+    // Automatically switches to 待审核与退回 tab and displays the newly created wish + returned wish
+    expect(await screen.findByText('草莓味润唇膏')).toBeInTheDocument();
+    expect(screen.getByText('粉色外壳那一款')).toBeInTheDocument();
+    expect(screen.getByText('待审核')).toBeInTheDocument();
+
+    const returnedNote = screen.getByText('全套有点贵哦，要不要先挑一个最喜欢的款式？');
+    expect(returnedNote).toBeInTheDocument();
+    // Ensure gentle warm amber styling rather than harsh red styling
+    const returnedCard = returnedNote.closest('article');
+    expect(returnedCard?.className).not.toMatch(/red-/);
+  });
+
+  it('lets child pin an approved wish and request redemption once wishPoints >= costPoints', async () => {
+    const wishAffordable = makeWish({
+      id: 'wish-ok',
+      title: '淡紫色荧光笔',
+      costPoints: 30,
+      isPinned: false,
+    });
+    const wishExpensive = makeWish({
+      id: 'wish-far',
+      title: '积木小屋',
+      costPoints: 80,
+      isPinned: false,
+    });
+
+    const getWishesSpy = vi.spyOn(api, 'getWishes').mockResolvedValue({
+      wishes: [wishAffordable, wishExpensive],
+      pinnedWish: null,
+      wishPoints: 45,
+    });
+
+    const pinSpy = vi.spyOn(api, 'pinWish').mockResolvedValue({
+      ...wishAffordable,
+      isPinned: true,
+    });
+
+    const redeemSpy = vi.spyOn(api, 'redeemWish').mockResolvedValue({
+      wish: {
+        ...wishAffordable,
+        status: 'redeem_requested',
+        isPinned: false,
+        redeemedAt: '2026-12-25T18:10:00+08:00',
+      },
+      wallet: {
+        totalBaseBeadsEarned: 10,
+        totalRareBeadsEarned: 4,
+        placedBaseBeads: 0,
+        placedRareBeads: 0,
+        availableBaseBeads: 10,
+        availableRareBeads: 4,
+        totalWishPointsEarned: 45,
+        spentWishPoints: 30,
+        rolledBackWishPoints: 0,
+        wishPointsBalance: 15,
+      },
+    });
+
+    renderWishesRoute();
+
+    const okCard = (await screen.findByText('淡紫色荧光笔')).closest('article')!;
+    const farCard = screen.getByText('积木小屋').closest('article')!;
+
+    // Expensive wish cannot be redeemed yet
+    expect(within(farCard).getByRole('button', { name: '一键申请兑现' })).toBeDisabled();
+
+    // Pin affordable wish
+    fireEvent.click(within(okCard).getByRole('button', { name: '置顶到首页' }));
+    await waitFor(() => {
+      expect(pinSpy).toHaveBeenCalledWith('wish-ok');
+    });
+    expect(await within(okCard).findByText('已置顶')).toBeInTheDocument();
+
+    // Request redemption with confirmation step
+    fireEvent.click(within(okCard).getByRole('button', { name: '一键申请兑现' }));
+    const confirmDialog = screen.getByRole('dialog', { name: '确认申请兑现' });
+    expect(within(confirmDialog).getByText(/30/)).toBeInTheDocument();
+    fireEvent.click(within(confirmDialog).getByRole('button', { name: '确认申请' }));
+
+    await waitFor(() => {
+      expect(redeemSpy).toHaveBeenCalledWith('wish-ok');
+    });
+
+    expect(await screen.findByTestId('wish-points-balance')).toHaveTextContent('15');
+    expect(within(okCard).getByText('等待家长兑现')).toBeInTheDocument();
+
+    // Verify realtime refreshTick triggers reload
+    const callsBefore = getWishesSpy.mock.calls.length;
+    act(() => {
+      emitWsEvent({
+        type: 'wish_updated',
+        timestamp: '2026-12-25T18:15:00+08:00',
+        wishId: 'wish-ok',
+      });
+    });
+    await waitFor(() => {
+      expect(getWishesSpy.mock.calls.length).toBeGreaterThan(callsBefore);
+    });
+  });
+});
