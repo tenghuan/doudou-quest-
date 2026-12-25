@@ -4,10 +4,11 @@
   "private": true,
   "workspaces": [
     "shared",
-    "server"
+    "server",
+    "web"
   ],
   "scripts": {
-    "build": "npm --workspace=shared run build && npm --workspace=server run build",
+    "build": "npm --workspace=shared run build && npm --workspace=server run build && npm --workspace=web run build",
     "test": "npm --workspace=server test"
   }
 }

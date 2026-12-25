@@ -1,0 +1,44 @@
+@import "tailwindcss";
+
+@theme {
+  /* Low-saturation macaron journaling palette for an 11-12yo girl */
+  --color-cream: #fbf7f2;
+  --color-cream-deep: #f2ebe1;
+  --color-paper: #fffdf9;
+  --color-blush: #f3d6dc;
+  --color-blush-deep: #e2aab6;
+  --color-mint: #d3e7df;
+  --color-mint-deep: #8fbca9;
+  --color-lavender: #dfd8ee;
+  --color-lavender-deep: #aba0cb;
+  --color-amber-soft: #f6e3bf;
+  --color-amber-soft-deep: #d9b16e;
+  --color-ink: #3a3438;
+  --color-ink-muted: #766d72;
+  --color-line: #e7ddd2;
+
+  --font-sans: "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
+  --radius-card: 1.25rem;
+  --shadow-paper: 0 6px 24px -12px rgba(58, 52, 56, 0.14), 0 1px 2px rgba(58, 52, 56, 0.05);
+}
+
+:root {
+  color: var(--color-ink);
+  background-color: var(--color-cream);
+  font-family: var(--font-sans);
+}
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  background-color: var(--color-cream);
+  background-image: radial-gradient(rgba(171, 160, 203, 0.12) 1px, transparent 1px);
+  background-size: 20px 20px;
+}
+
+.paper-card {
+  background-color: var(--color-paper);
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-card);
+  box-shadow: var(--shadow-paper);
+}
