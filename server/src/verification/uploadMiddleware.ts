@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import { Router, type NextFunction, type Request, type Response } from 'express';
 import multer from 'multer';
+import { verifyUploadedImageMagicBytes } from './imageValidation';
 
 export const MAX_UPLOAD_BYTES = 5 * 1024 * 1024;
 
@@ -78,6 +79,21 @@ export function createUploadRouter(uploadsDir: string): Router {
   router.post('/', handleUpload, (req, res) => {
     if (!req.file) {
       res.status(400).json({ error: '请选择要上传的图片文件' });
+      return;
+    }
+    let isValid = false;
+    try {
+      isValid = verifyUploadedImageMagicBytes(req.file.path, req.file.mimetype);
+    } catch {
+      isValid = false;
+    }
+    if (!isValid) {
+      try {
+        fs.unlinkSync(req.file.path);
+      } catch {
+        // ignore cleanup error if already removed
+      }
+      res.status(400).json({ error: '文件内容不是有效的 JPEG/PNG/WebP 图片' });
       return;
     }
     res.status(201).json({

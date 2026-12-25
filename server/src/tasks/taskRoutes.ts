@@ -26,6 +26,15 @@ export function createTaskRouter(taskService: TaskService, pinAuth: PinAuth): Ro
     }
   });
 
+  router.get('/pending-review', pinAuth.requireParent, (_req, res) => {
+    try {
+      const tasks = taskService.listPendingReviewTasks();
+      res.status(200).json({ tasks });
+    } catch (err) {
+      handleTaskError(res, err);
+    }
+  });
+
   router.post('/', pinAuth.requireParent, (req, res) => {
     try {
       const body = (req.body ?? {}) as CreateAdhocTaskInput;

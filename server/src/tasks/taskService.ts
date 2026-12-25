@@ -87,6 +87,7 @@ export interface TaskService {
   deleteTemplate(id: string): { deleted: true; id: string };
   createAdhocTask(input: CreateAdhocTaskInput, currentNow?: Date): TaskInstanceDTO;
   listTodayTasks(dateStr?: string): TodayTasksResult;
+  listPendingReviewTasks(): TaskInstanceDTO[];
   childRescheduleTask(
     id: string,
     newPlannedStartIso: unknown,
@@ -291,14 +292,27 @@ export function createTaskService(
   const selectPriorReworkTasksStmt = db.prepare(
     "SELECT * FROM task_instances WHERE scheduled_date < ? AND status = 'rework_required' ORDER BY scheduled_date ASC, sort_order ASC, created_at ASC",
   );
+  const selectPendingReviewTasksStmt = db.prepare(
+    "SELECT * FROM task_instances WHERE status = 'submitted_precredited' ORDER BY submitted_at ASC, created_at ASC",
+  );
   const updateChildScheduleStmt = db.prepare(`
     UPDATE task_instances
-    SET planned_start_at = ?, on_time_bonus_eligible = ?, sort_order = ?, updated_at = ?
+    SET planned_start_at = ?,
+        on_time_bonus_eligible = ?,
+        sort_order = ?,
+        prewarn_sent_at = CASE WHEN ? = 1 THEN NULL ELSE prewarn_sent_at END,
+        overdue_sent_at = CASE WHEN ? = 1 THEN NULL ELSE overdue_sent_at END,
+        updated_at = ?
     WHERE id = ?
   `);
   const updateParentRescheduleStmt = db.prepare(`
     UPDATE task_instances
-    SET planned_start_at = ?, latest_deadline_at = ?, on_time_bonus_eligible = ?, updated_at = ?
+    SET planned_start_at = ?,
+        latest_deadline_at = ?,
+        on_time_bonus_eligible = ?,
+        prewarn_sent_at = CASE WHEN ? = 1 THEN NULL ELSE prewarn_sent_at END,
+        overdue_sent_at = CASE WHEN ? = 1 THEN NULL ELSE overdue_sent_at END,
+        updated_at = ?
     WHERE id = ?
   `);
 
@@ -530,6 +544,11 @@ export function createTaskService(
     };
   }
 
+  function listPendingReviewTasks(): TaskInstanceDTO[] {
+    const rows = selectPendingReviewTasksStmt.all() as TaskRow[];
+    return rows.map(mapTaskRow);
+  }
+
   function childRescheduleTask(
     id: string,
     newPlannedStartIso: unknown,
@@ -561,6 +580,9 @@ export function createTaskService(
       nextBonusEligible = evaluation.onTimeBonusEligible ? 1 : 0;
     }
 
+    const plannedStartChanged =
+      newPlannedStartIso !== undefined && nextPlannedStartAt !== row.planned_start_at;
+    const clearAlertsFlag = plannedStartChanged ? 1 : 0;
     const nextSortOrder =
       sortOrder !== undefined ? requireInt(sortOrder, 0, '排序值') : row.sort_order;
     const timestamp = currentNow.toISOString();
@@ -569,6 +591,8 @@ export function createTaskService(
       nextPlannedStartAt,
       nextBonusEligible,
       nextSortOrder,
+      clearAlertsFlag,
+      clearAlertsFlag,
       timestamp,
       id,
     );
@@ -623,14 +647,23 @@ export function createTaskService(
 
     const plannedStartChanged =
       newPlannedStartIso !== undefined && nextPlannedStartAt !== row.planned_start_at;
+    const clearAlertsFlag = plannedStartChanged ? 1 : 0;
     const nextBonusEligible =
-      resetBonusEligible === true || plannedStartChanged ? 1 : row.on_time_bonus_eligible;
+      resetBonusEligible === true
+        ? 1
+        : resetBonusEligible === false
+          ? 0
+          : plannedStartChanged
+            ? 1
+            : row.on_time_bonus_eligible;
 
     const timestamp = currentNow.toISOString();
     updateParentRescheduleStmt.run(
       nextPlannedStartAt,
       nextDeadlineAt,
       nextBonusEligible,
+      clearAlertsFlag,
+      clearAlertsFlag,
       timestamp,
       id,
     );
@@ -648,6 +681,7 @@ export function createTaskService(
     deleteTemplate,
     createAdhocTask,
     listTodayTasks,
+    listPendingReviewTasks,
     childRescheduleTask,
     parentRescheduleTask,
     ensureDailyInstances,

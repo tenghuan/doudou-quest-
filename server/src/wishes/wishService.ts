@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import type Database from 'better-sqlite3';
 import type { BeadWalletDTO, RealtimeEvent, WishDTO, WishStatus } from '@doudou/shared';
 import type { BeadWallet } from '../beads/beadWallet';
+import { InvalidImageUrlError, normalizeOptionalImageUrl } from '../verification/imageValidation';
 
 export class WishError extends Error {
   readonly status: number;
@@ -101,19 +102,15 @@ function normalizeOptionalText(value: unknown, label: string): string | null {
   return trimmed.length > 0 ? trimmed : null;
 }
 
-function normalizeOptionalImageUrl(value: unknown): string | null {
-  const trimmed = normalizeOptionalText(value, '图片地址');
-  if (!trimmed) {
-    return null;
+function parseWishImageUrl(value: unknown): string | null {
+  try {
+    return normalizeOptionalImageUrl(value, '图片地址');
+  } catch (err) {
+    if (err instanceof InvalidImageUrlError) {
+      throw new WishError(400, err.message);
+    }
+    throw err;
   }
-  if (
-    !trimmed.startsWith('/uploads/') &&
-    !trimmed.startsWith('http://') &&
-    !trimmed.startsWith('https://')
-  ) {
-    throw new WishError(400, '图片地址格式无效');
-  }
-  return trimmed;
 }
 
 export function createWishService(
@@ -177,7 +174,7 @@ export function createWishService(
   function createWish(input: CreateWishInput, currentNow: Date = now()): WishDTO {
     const title = requireTitle(input.title);
     const note = normalizeOptionalText(input.note, '心愿备注');
-    const imageUrl = normalizeOptionalImageUrl(input.imageUrl);
+    const imageUrl = parseWishImageUrl(input.imageUrl);
     const id = crypto.randomUUID();
     const timestamp = currentNow.toISOString();
 

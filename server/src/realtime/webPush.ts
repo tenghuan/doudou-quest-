@@ -45,12 +45,15 @@ export class PushValidationError extends Error {
   }
 }
 
+export const DEFAULT_PUSH_TIMEOUT_MS = 10_000;
+
 export interface WebPushServiceDeps {
   vapidPublicKey?: string;
   vapidPrivateKey?: string;
   vapidSubject?: string;
   now?: () => Date;
   sender?: PushSender;
+  sendTimeoutMs?: number;
 }
 
 export interface WebPushService {
@@ -121,9 +124,32 @@ export function createWebPushService(
     webPushLib.setVapidDetails(subject, keys.publicKey, keys.privateKey);
   }
 
+  const sendTimeoutMs = deps.sendTimeoutMs ?? DEFAULT_PUSH_TIMEOUT_MS;
   const sender: PushSender =
     deps.sender ??
-    ((subscription, payload) => webPushLib.sendNotification(subscription, payload));
+    ((subscription, payload) =>
+      webPushLib.sendNotification(subscription, payload, { timeout: sendTimeoutMs }));
+
+  async function sendWithTimeout(
+    subscription: PushSubscription,
+    payload: string,
+  ): Promise<unknown> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        Promise.resolve().then(() => sender(subscription, payload)),
+        new Promise<never>((_resolve, reject) => {
+          timer = setTimeout(() => {
+            reject(new Error(`Web Push 发送超时（${sendTimeoutMs}ms）`));
+          }, sendTimeoutMs);
+        }),
+      ]);
+    } finally {
+      if (timer !== undefined) {
+        clearTimeout(timer);
+      }
+    }
+  }
 
   const upsertSubStmt = db.prepare(`
     INSERT INTO push_subscriptions (id, role, endpoint, p256dh, auth, created_at)
@@ -191,7 +217,7 @@ export function createWebPushService(
         keys: { p256dh: row.p256dh, auth: row.auth },
       };
       try {
-        await sender(pushSub, serialized);
+        await sendWithTimeout(pushSub, serialized);
         sent += 1;
       } catch (err) {
         const statusCode = (err as { statusCode?: unknown })?.statusCode;

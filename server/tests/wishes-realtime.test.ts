@@ -2,7 +2,7 @@ import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import request from 'supertest';
 import WebSocket from 'ws';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type Database from 'better-sqlite3';
 import type { LiveStatusDTO, RealtimeEvent } from '@doudou/shared';
 import { createAppContext } from '../src/app';
@@ -10,7 +10,7 @@ import { createDb } from '../src/db/client';
 import { parseShanghaiDateTime } from '../src/tasks/scheduleRules';
 import { runMidnightRollover } from '../src/realtime/rollover';
 import { createScheduler } from '../src/realtime/scheduler';
-import type { PushSendArgs } from '../src/realtime/webPush';
+import { createWebPushService, type PushSendArgs } from '../src/realtime/webPush';
 
 function waitForOpen(ws: WebSocket): Promise<void> {
   return new Promise((resolve, reject) => {
@@ -762,5 +762,30 @@ describe('Wishlist lifecycle, WebSocket hub, Web Push, scheduler, and Asia/Shang
     });
     expect(childSub.status).toBe(200);
     expect(childSub.body.role).toBe('child');
+  });
+
+  it('times out a hung Web Push sender quickly so sendToChild never stalls the scheduler loop', async () => {
+    const hangingPush = createWebPushService(db, {
+      now: () => currentNow,
+      sendTimeoutMs: 50,
+      sender: () => new Promise(() => {}),
+    });
+    hangingPush.saveSubscription('child', {
+      endpoint: 'https://push.example.test/hung-endpoint',
+      keys: { p256dh: 'p256dh-hung', auth: 'auth-hung' },
+    });
+
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const startedAt = Date.now();
+      const res = await hangingPush.sendToChild({ title: '超时测试', body: '不应该卡住' });
+      const elapsedMs = Date.now() - startedAt;
+
+      expect(res).toEqual({ sent: 0, pruned: 0, failed: 1 });
+      expect(elapsedMs).toBeLessThan(1000);
+      expect(errorSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      errorSpy.mockRestore();
+    }
   });
 });

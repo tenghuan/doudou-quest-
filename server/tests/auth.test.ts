@@ -151,4 +151,78 @@ describe('Single-family PIN auth & DB schema', () => {
     expect(custom.vapidPrivateKey).toBe('priv');
     expect(custom.vapidSubject).toBe('mailto:test@example.com');
   });
+
+  it('rejects overlong PIN (>64) with 400, truncates deviceLabel to 64 chars, and rate limits failed logins', async () => {
+    let clock = new Date('2026-12-25T10:00:00.000Z');
+    const limitedApp = createApp({
+      db,
+      defaultPin: '2026',
+      now: () => clock,
+      loginRateLimit: { maxAttempts: 3, windowMs: 15 * 60 * 1000 },
+    });
+
+    const overlongPin = await request(limitedApp)
+      .post('/api/auth/parent-login')
+      .send({ pin: '1'.repeat(65), deviceLabel: '妈妈手机' });
+    expect(overlongPin.status).toBe(400);
+    expect(overlongPin.body.error).toBeTruthy();
+
+    // 2 wrong attempts -> 401
+    expect(
+      (await request(limitedApp).post('/api/auth/parent-login').send({ pin: '1111' })).status,
+    ).toBe(401);
+    expect(
+      (await request(limitedApp).post('/api/auth/parent-login').send({ pin: '2222' })).status,
+    ).toBe(401);
+
+    // Successful login resets IP counter and truncates deviceLabel to 64 chars
+    const longLabel = '设备'.repeat(50);
+    const okLogin = await request(limitedApp)
+      .post('/api/auth/parent-login')
+      .send({ pin: '2026', deviceLabel: longLabel });
+    expect(okLogin.status).toBe(200);
+    expect(okLogin.body.deviceLabel.length).toBe(64);
+    const sessionRow = db
+      .prepare('SELECT device_label FROM parent_sessions WHERE token = ?')
+      .get(okLogin.body.token) as { device_label: string };
+    expect(sessionRow.device_label.length).toBe(64);
+
+    // Exceeding maxAttempts (3) after reset returns 429 even with correct PIN
+    for (let i = 0; i < 3; i += 1) {
+      const fail = await request(limitedApp)
+        .post('/api/auth/parent-login')
+        .send({ pin: '9999' });
+      expect(fail.status).toBe(401);
+    }
+    const blocked = await request(limitedApp)
+      .post('/api/auth/parent-login')
+      .send({ pin: '2026' });
+    expect(blocked.status).toBe(429);
+    expect(blocked.body.error).toContain('15 分钟');
+
+    // Advancing clock past window allows login again
+    clock = new Date(clock.getTime() + 15 * 60 * 1000 + 1);
+    const recovered = await request(limitedApp)
+      .post('/api/auth/parent-login')
+      .send({ pin: '2026' });
+    expect(recovered.status).toBe(200);
+  });
+
+  it('returns JSON errors for malformed JSON and oversized request bodies', async () => {
+    const malformed = await request(app)
+      .post('/api/auth/parent-login')
+      .set('Content-Type', 'application/json')
+      .send('{bad');
+    expect(malformed.status).toBe(400);
+    expect(malformed.headers['content-type']).toMatch(/application\/json/);
+    expect(malformed.body).toEqual({ error: '请求体 JSON 格式无效' });
+
+    const oversized = await request(app)
+      .post('/api/auth/parent-login')
+      .set('Content-Type', 'application/json')
+      .send(JSON.stringify({ pin: 'x'.repeat(2 * 1024 * 1024 + 1024) }));
+    expect(oversized.status).toBe(413);
+    expect(oversized.headers['content-type']).toMatch(/application\/json/);
+    expect(oversized.body).toEqual({ error: '请求体过大' });
+  });
 });

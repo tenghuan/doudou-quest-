@@ -4,6 +4,8 @@ import type Database from 'better-sqlite3';
 
 const PIN_HASH_KEY = 'parent_pin_hash';
 const SCRYPT_KEYLEN = 64;
+export const MAX_PIN_LENGTH = 64;
+export const MAX_DEVICE_LABEL_LENGTH = 64;
 
 export interface ParentSession {
   token: string;
@@ -95,7 +97,7 @@ export function createPinAuth(
   }
 
   function verifyPin(pin: string, deviceLabel: string): { token: string } | null {
-    if (typeof pin !== 'string' || pin.length === 0) {
+    if (typeof pin !== 'string' || pin.length === 0 || pin.length > MAX_PIN_LENGTH) {
       return null;
     }
     const row = getPinHashStmt.get(PIN_HASH_KEY) as { value: string } | undefined;
@@ -104,7 +106,7 @@ export function createPinAuth(
     }
 
     const token = crypto.randomBytes(32).toString('hex');
-    const normalizedLabel = deviceLabel.trim() || '家长设备';
+    const normalizedLabel = deviceLabel.trim().slice(0, MAX_DEVICE_LABEL_LENGTH) || '家长设备';
     insertSessionStmt.run(token, normalizedLabel, now().toISOString());
     return { token };
   }

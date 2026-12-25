@@ -588,4 +588,132 @@ describe('Task creation & child 30-min reschedule lock', () => {
       expect(blocked.status).toBe(400);
     }
   });
+
+  it('GET /api/tasks/pending-review requires parent auth and returns cross-day submitted_precredited tasks ordered by submitted_at', async () => {
+    const unauth = await request(app).get('/api/tasks/pending-review');
+    expect(unauth.status).toBe(401);
+
+    const yesterdayTask = await createTaskAsParent({
+      title: '昨日数学练习',
+      verificationType: 'quality_review',
+      focusMode: 'desktop_companion',
+      timingSemantic: 'deliverable',
+      estimatedMinutes: 30,
+      baseBeads: 10,
+      scheduledDate: '2026-12-24',
+      latestDeadlineAt: parseShanghaiDateTime('2026-12-24', '21:00').toISOString(),
+    });
+    const todayPendingReview = await createTaskAsParent({
+      title: '今日屏幕截图',
+      verificationType: 'screen_time_screenshot',
+      focusMode: 'offscreen_timer',
+      timingSemantic: 'duration_target',
+      estimatedMinutes: 20,
+      baseBeads: 4,
+      scheduledDate: '2026-12-25',
+      latestDeadlineAt: parseShanghaiDateTime('2026-12-25', '21:00').toISOString(),
+    });
+    const otherTask = await createTaskAsParent({
+      title: '未提交任务',
+      verificationType: 'quality_review',
+      focusMode: 'desktop_companion',
+      timingSemantic: 'deliverable',
+      estimatedMinutes: 20,
+      baseBeads: 5,
+      scheduledDate: '2026-12-25',
+      latestDeadlineAt: parseShanghaiDateTime('2026-12-25', '21:00').toISOString(),
+    });
+
+    db.prepare(
+      "UPDATE task_instances SET status = 'submitted_precredited', submitted_at = ? WHERE id = ?",
+    ).run('2026-12-24T20:30:00.000Z', yesterdayTask.id);
+    db.prepare(
+      "UPDATE task_instances SET status = 'submitted_precredited', submitted_at = ? WHERE id = ?",
+    ).run('2026-12-25T10:00:00.000Z', todayPendingReview.id);
+    db.prepare("UPDATE task_instances SET status = 'completed' WHERE id = ?").run(otherTask.id);
+
+    const res = await request(app)
+      .get('/api/tasks/pending-review')
+      .set('Authorization', `Bearer ${parentToken}`);
+    expect(res.status).toBe(200);
+    expect(res.body.tasks.map((t: { id: string }) => t.id)).toEqual([
+      yesterdayTask.id,
+      todayPendingReview.id,
+    ]);
+  });
+
+  it('clears prewarn_sent_at and overdue_sent_at only when plannedStartAt changes, and respects explicit resetBonusEligible=false', async () => {
+    const task = await createTaskAsParent({
+      title: '语文默写',
+      verificationType: 'quality_review',
+      focusMode: 'desktop_companion',
+      timingSemantic: 'deliverable',
+      estimatedMinutes: 25,
+      baseBeads: 8,
+      plannedStartAt: parseShanghaiDateTime('2026-12-25', '18:00').toISOString(),
+      latestDeadlineAt: parseShanghaiDateTime('2026-12-25', '21:00').toISOString(),
+    });
+
+    const seedAlerts = () => {
+      db.prepare(
+        'UPDATE task_instances SET prewarn_sent_at = ?, overdue_sent_at = ? WHERE id = ?',
+      ).run('2026-12-25T09:50:00.000Z', '2026-12-25T10:10:00.000Z', task.id);
+    };
+    const readAlerts = () =>
+      db
+        .prepare('SELECT prewarn_sent_at, overdue_sent_at FROM task_instances WHERE id = ?')
+        .get(task.id) as { prewarn_sent_at: string | null; overdue_sent_at: string | null };
+
+    // Child sortOrder-only update preserves alerts
+    seedAlerts();
+    const sortOnly = await request(app)
+      .patch(`/api/tasks/${task.id}/child-schedule`)
+      .send({ sortOrder: 5 });
+    expect(sortOnly.status).toBe(200);
+    expect(readAlerts()).toEqual({
+      prewarn_sent_at: '2026-12-25T09:50:00.000Z',
+      overdue_sent_at: '2026-12-25T10:10:00.000Z',
+    });
+
+    // Child plannedStartAt change clears alerts
+    const childMove = await request(app)
+      .patch(`/api/tasks/${task.id}/child-schedule`)
+      .send({ plannedStartAt: parseShanghaiDateTime('2026-12-25', '18:30').toISOString() });
+    expect(childMove.status).toBe(200);
+    expect(readAlerts()).toEqual({ prewarn_sent_at: null, overdue_sent_at: null });
+
+    // Parent deadline-only update preserves alerts
+    seedAlerts();
+    const deadlineOnly = await request(app)
+      .patch(`/api/tasks/${task.id}/parent-reschedule`)
+      .set('Authorization', `Bearer ${parentToken}`)
+      .send({ latestDeadlineAt: parseShanghaiDateTime('2026-12-25', '21:30').toISOString() });
+    expect(deadlineOnly.status).toBe(200);
+    expect(readAlerts()).toEqual({
+      prewarn_sent_at: '2026-12-25T09:50:00.000Z',
+      overdue_sent_at: '2026-12-25T10:10:00.000Z',
+    });
+
+    // Parent new plannedStartAt + explicit resetBonusEligible=false clears alerts and persists false
+    const parentKeepFalse = await request(app)
+      .patch(`/api/tasks/${task.id}/parent-reschedule`)
+      .set('Authorization', `Bearer ${parentToken}`)
+      .send({
+        plannedStartAt: parseShanghaiDateTime('2026-12-25', '19:00').toISOString(),
+        resetBonusEligible: false,
+      });
+    expect(parentKeepFalse.status).toBe(200);
+    expect(parentKeepFalse.body.onTimeBonusEligible).toBe(false);
+    expect(readAlerts()).toEqual({ prewarn_sent_at: null, overdue_sent_at: null });
+
+    // Parent new plannedStartAt omitting resetBonusEligible resets bonus to true
+    const parentResetDefault = await request(app)
+      .patch(`/api/tasks/${task.id}/parent-reschedule`)
+      .set('Authorization', `Bearer ${parentToken}`)
+      .send({
+        plannedStartAt: parseShanghaiDateTime('2026-12-25', '19:15').toISOString(),
+      });
+    expect(parentResetDefault.status).toBe(200);
+    expect(parentResetDefault.body.onTimeBonusEligible).toBe(true);
+  });
 });

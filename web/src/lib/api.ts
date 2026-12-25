@@ -390,6 +390,8 @@ export const api = {
     ),
 
   // Parent Verification & Encouragement
+  getPendingReviewTasks: (token: string) =>
+    requestJson<{ tasks: TaskInstanceDTO[] }>('/api/tasks/pending-review', {}, token),
   approveTask: (
     token: string,
     taskId: string,

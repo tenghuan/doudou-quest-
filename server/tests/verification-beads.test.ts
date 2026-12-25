@@ -559,6 +559,35 @@ describe('Unified bead wallet, Perler canvas, and idempotent verification/rework
     const fetched = await request(app).get(uploadRes.body.imageUrl);
     expect(fetched.status).toBe(200);
     expect(fetched.headers['content-type']).toMatch(/image\/png/);
+    expect(fetched.headers['x-content-type-options']).toBe('nosniff');
+
+    // Valid JPEG & WebP magic bytes pass
+    const tinyJpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46]);
+    const jpegRes = await request(app)
+      .post('/api/uploads')
+      .attach('file', tinyJpeg, { filename: 'photo.jpg', contentType: 'image/jpeg' });
+    expect(jpegRes.status).toBe(201);
+    expect(jpegRes.body.imageUrl).toMatch(/^\/uploads\/[0-9a-f-]{36}\.jpg$/);
+
+    const tinyWebp = Buffer.from('RIFF\x24\x00\x00\x00WEBPVP8 ', 'latin1');
+    const webpRes = await request(app)
+      .post('/api/uploads')
+      .attach('file', tinyWebp, { filename: 'photo.webp', contentType: 'image/webp' });
+    expect(webpRes.status).toBe(201);
+    expect(webpRes.body.imageUrl).toMatch(/^\/uploads\/[0-9a-f-]{36}\.webp$/);
+
+    // Forged MIME type (plain text labeled image/png) rejected and deleted from disk
+    const uploadsDir = path.join(dataDir, 'uploads');
+    const filesBefore = fs.readdirSync(uploadsDir).sort();
+    const forged = await request(app)
+      .post('/api/uploads')
+      .attach('file', Buffer.from('not really a png file'), {
+        filename: 'fake.png',
+        contentType: 'image/png',
+      });
+    expect(forged.status).toBe(400);
+    expect(forged.body.error).toContain('JPEG/PNG/WebP');
+    expect(fs.readdirSync(uploadsDir).sort()).toEqual(filesBefore);
 
     // Invalid mime rejected
     const badMime = await request(app)
@@ -579,5 +608,38 @@ describe('Unified bead wallet, Perler canvas, and idempotent verification/rework
       .post('/api/uploads')
       .attach('file', oversized, { filename: 'huge.jpg', contentType: 'image/jpeg' });
     expect(tooBig.status).toBe(413);
+  });
+
+  it('rejects traversal and unsafe imageUrl values on both task submit and wish creation', async () => {
+    const task = await createTask();
+    await request(app).post(`/api/tasks/${task.id}/focus/start`);
+
+    const badUrls = [
+      '/uploads/../etc/passwd',
+      '/uploads/sub/file.png',
+      '/uploads/a\\b.png',
+      '/uploads/a b.png',
+      '/uploads/bad\u0000.png',
+      'javascript:alert(1)',
+      'https://example.com/a..b.png',
+    ];
+
+    for (const badUrl of badUrls) {
+      const submitRes = await request(app)
+        .post(`/api/tasks/${task.id}/submit`)
+        .send({ imageUrl: badUrl });
+      expect(submitRes.status).toBe(400);
+
+      const wishRes = await request(app)
+        .post('/api/wishes')
+        .send({ title: '测试心愿', imageUrl: badUrl });
+      expect(wishRes.status).toBe(400);
+    }
+
+    const okWish = await request(app)
+      .post('/api/wishes')
+      .send({ title: '合法外链心愿', imageUrl: 'https://example.com/wish.png' });
+    expect(okWish.status).toBe(201);
+    expect(okWish.body.imageUrl).toBe('https://example.com/wish.png');
   });
 });

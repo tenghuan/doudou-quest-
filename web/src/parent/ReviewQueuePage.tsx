@@ -14,7 +14,11 @@ import {
 } from 'lucide-react';
 import type { TaskInstanceDTO } from '@doudou/shared';
 import { api } from '../lib/api';
-import { VERIFICATION_LABELS, formatShanghaiHhmm } from '../child/childTime';
+import {
+  VERIFICATION_LABELS,
+  formatShanghaiDateLabel,
+  formatShanghaiHhmm,
+} from '../child/childTime';
 import { useParentAuth } from './ParentAuthGate';
 import { useParentRealtime } from './ParentLayout';
 
@@ -77,7 +81,9 @@ export function ReviewQueuePage() {
   const { refreshTick, refreshAll } = useParentRealtime();
   const reasonPrefix = useId();
 
+  const [todayDate, setTodayDate] = useState<string>('');
   const [tasks, setTasks] = useState<TaskInstanceDTO[]>([]);
+  const [pendingReviewList, setPendingReviewList] = useState<TaskInstanceDTO[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
@@ -92,20 +98,36 @@ export function ReviewQueuePage() {
   const praisingRef = useRef(false);
   const pendingPraiseRef = useRef<Map<string, string>>(new Map());
 
-  const loadTasks = useCallback(async (isInitial = false) => {
-    if (isInitial) {
-      setLoading(true);
-    }
-    setError(null);
-    try {
-      const res = await api.getTodayTasks();
-      setTasks(res.tasks);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : '加载待验收队列失败，请稍后重试');
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+  const loadTasks = useCallback(
+    async (isInitial = false) => {
+      if (isInitial) {
+        setLoading(true);
+      }
+      setError(null);
+      try {
+        const [todayRes, pendingRes] = await Promise.all([
+          api.getTodayTasks(),
+          api.getPendingReviewTasks(token),
+        ]);
+        setTodayDate(todayRes.date);
+        setTasks(todayRes.tasks);
+        setPendingReviewList(
+          pendingRes && Array.isArray(pendingRes.tasks)
+            ? pendingRes.tasks
+            : todayRes.tasks
+                .filter((t) => t.status === 'submitted_precredited')
+                .sort((a, b) =>
+                  (a.submittedAt ?? a.updatedAt).localeCompare(b.submittedAt ?? b.updatedAt),
+                ),
+        );
+      } catch (err) {
+        setError(err instanceof Error ? err.message : '加载待验收队列失败，请稍后重试');
+      } finally {
+        setLoading(false);
+      }
+    },
+    [token],
+  );
 
   useEffect(() => {
     void loadTasks(true);
@@ -119,10 +141,10 @@ export function ReviewQueuePage() {
 
   const pendingReviewTasks = useMemo(
     () =>
-      tasks
+      pendingReviewList
         .filter((t) => t.status === 'submitted_precredited')
         .sort((a, b) => (a.submittedAt ?? a.updatedAt).localeCompare(b.submittedAt ?? b.updatedAt)),
-    [tasks],
+    [pendingReviewList],
   );
 
   const completedTodayTasks = useMemo(
@@ -147,6 +169,7 @@ export function ReviewQueuePage() {
         praise ? { praise: true, message: '验收通过，写得很认真！' } : { praise: false },
       );
       setTasks((prev) => prev.map((t) => (t.id === res.task.id ? res.task : t)));
+      setPendingReviewList((prev) => prev.filter((t) => t.id !== res.task.id));
       setFeedback(
         praise && res.praiseGranted
           ? `已通过「${task.title}」并送上 +1 闪光豆赞赏！`
@@ -184,6 +207,7 @@ export function ReviewQueuePage() {
     try {
       const res = await api.reworkTask(token, task.id, reason);
       setTasks((prev) => prev.map((t) => (t.id === res.task.id ? res.task : t)));
+      setPendingReviewList((prev) => prev.filter((t) => t.id !== res.task.id));
       setReworkOpenId(null);
       setReworkReasons((prev) => {
         const next = { ...prev };
@@ -317,6 +341,11 @@ export function ReviewQueuePage() {
                       <span className="rounded-full bg-lavender/60 px-2 py-0.5 text-[11px] font-medium text-ink">
                         {VERIFICATION_LABELS[task.verificationType]}
                       </span>
+                      {todayDate && task.scheduledDate !== todayDate ? (
+                        <span className="rounded-full bg-amber-soft/75 px-2 py-0.5 text-[11px] font-medium text-ink">
+                          {formatShanghaiDateLabel(task.scheduledDate)} 提交
+                        </span>
+                      ) : null}
                     </div>
                     <p className="text-xs tabular-nums text-ink-muted">
                       提交于 {task.submittedAt ? formatShanghaiHhmm(task.submittedAt) : '--:--'} ·

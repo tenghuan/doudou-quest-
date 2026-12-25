@@ -178,6 +178,7 @@ describe('Parent UI workflows', () => {
       tasks: [],
       reworkTasks: [],
     });
+    vi.spyOn(api, 'getPendingReviewTasks').mockResolvedValue({ tasks: [] });
     vi.spyOn(api, 'listTemplates').mockResolvedValue([]);
     vi.spyOn(api, 'getWishes').mockResolvedValue({
       wishes: [],
@@ -426,6 +427,9 @@ describe('Parent UI workflows', () => {
       date: '2026-12-25',
       tasks: [hwTask, screenTask, habitDone],
       reworkTasks: [],
+    });
+    vi.spyOn(api, 'getPendingReviewTasks').mockResolvedValue({
+      tasks: [hwTask, screenTask],
     });
 
     const approveSpy = vi.spyOn(api, 'approveTask').mockResolvedValue({
@@ -716,6 +720,9 @@ describe('Parent UI workflows', () => {
       tasks: [hwTask, completedHabit],
       reworkTasks: [],
     });
+    vi.spyOn(api, 'getPendingReviewTasks').mockResolvedValue({
+      tasks: [hwTask],
+    });
 
     const approveSpy = vi.spyOn(api, 'approveTask').mockResolvedValue({
       task: { ...hwTask, status: 'completed' },
@@ -900,5 +907,47 @@ describe('Parent UI workflows', () => {
     expect(screen.queryByText('当前空闲')).not.toBeInTheDocument();
     const nav = screen.getByRole('navigation', { name: '家长端导航' });
     expect(within(nav).getByRole('link', { name: '待验收（3）' })).toBeInTheDocument();
+  });
+
+  it('ReviewQueuePage shows cross-day submitted_precredited tasks with date label and allows approval', async () => {
+    window.localStorage.setItem(PARENT_TOKEN_STORAGE_KEY, 'tok-parent');
+    vi.spyOn(api, 'checkParentAuth').mockResolvedValue({ ok: true, deviceLabel: '家长小米手机' });
+
+    const yesterdaySubmitted = makeTask({
+      id: 't-yesterday-review',
+      scheduledDate: '2026-12-24',
+      title: '昨天的英语听写',
+      verificationType: 'quality_review',
+      status: 'submitted_precredited',
+      submittedImageUrl: '/uploads/yesterday.jpg',
+      submittedAt: '2026-12-24T20:15:00+08:00',
+    });
+
+    vi.spyOn(api, 'getTodayTasks').mockResolvedValue({
+      date: '2026-12-25',
+      tasks: [],
+      reworkTasks: [],
+    });
+    vi.spyOn(api, 'getPendingReviewTasks')
+      .mockResolvedValueOnce({ tasks: [yesterdaySubmitted] })
+      .mockResolvedValue({ tasks: [] });
+    const approveSpy = vi.spyOn(api, 'approveTask').mockResolvedValue({
+      task: { ...yesterdaySubmitted, status: 'completed' },
+      restoredWishPoints: 0,
+      praiseGranted: false,
+      wallet: makeWallet(),
+    });
+
+    renderParentApp('/parent/review');
+
+    const card = await screen.findByTestId('review-card-t-yesterday-review');
+    expect(within(card).getByText('昨天的英语听写')).toBeInTheDocument();
+    expect(within(card).getByText('12月24日 提交')).toBeInTheDocument();
+
+    fireEvent.click(within(card).getByRole('button', { name: '仅验收通过' }));
+    await waitFor(() => {
+      expect(approveSpy).toHaveBeenCalledWith('tok-parent', 't-yesterday-review', { praise: false });
+      expect(screen.queryByTestId('review-card-t-yesterday-review')).not.toBeInTheDocument();
+    });
   });
 });

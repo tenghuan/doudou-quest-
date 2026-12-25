@@ -1,8 +1,8 @@
 import path from 'node:path';
-import express, { type Express } from 'express';
+import express, { type Express, type NextFunction, type Request, type Response } from 'express';
 import type Database from 'better-sqlite3';
 import type { RealtimeEvent } from '@doudou/shared';
-import { createAuthRouter } from './auth/authRoutes';
+import { createAuthRouter, type LoginRateLimitOptions } from './auth/authRoutes';
 import { createPinAuth, extractBearerToken, type PinAuth } from './auth/pinAuth';
 import { createBeadCanvasService, type BeadCanvasService } from './beads/beadCanvasService';
 import { createBeadRouter } from './beads/beadRoutes';
@@ -39,6 +39,7 @@ export interface AppDeps {
   vapidSubject?: string;
   pushSender?: PushSender;
   schedulerIntervalMs?: number;
+  loginRateLimit?: LoginRateLimitOptions;
 }
 
 export interface AppContext {
@@ -165,15 +166,47 @@ export function createAppContext(deps: AppDeps): AppContext {
     }
   });
 
-  app.use('/uploads', express.static(uploadsDir));
+  app.use(
+    '/uploads',
+    express.static(uploadsDir, {
+      setHeaders: (res) => {
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+      },
+    }),
+  );
   app.use('/api/uploads', createUploadRouter(uploadsDir));
-  app.use('/api/auth', createAuthRouter(pinAuth));
+  app.use('/api/auth', createAuthRouter(pinAuth, { ...deps.loginRateLimit, now }));
   app.use('/api/beads', createBeadRouter(beadWallet, beadCanvasService));
   app.use('/api/wishes', createWishRouter(wishService, pinAuth));
   app.use('/api/tasks', createTaskRouter(taskService, pinAuth));
   app.use('/api/tasks', createFocusRouter(focusService));
   app.use('/api/tasks', createVerificationRouter(verificationService, pinAuth));
   app.use('/api/templates', createTemplateRouter(taskService, pinAuth));
+
+  app.use((err: unknown, _req: Request, res: Response, next: NextFunction) => {
+    if (res.headersSent) {
+      next(err);
+      return;
+    }
+    const typed = err as { type?: unknown; status?: unknown; statusCode?: unknown };
+    if (
+      typed?.type === 'entity.parse.failed' ||
+      (err instanceof SyntaxError && (typed?.status === 400 || typed?.statusCode === 400))
+    ) {
+      res.status(400).json({ error: '请求体 JSON 格式无效' });
+      return;
+    }
+    if (
+      typed?.type === 'entity.too.large' ||
+      typed?.status === 413 ||
+      typed?.statusCode === 413
+    ) {
+      res.status(413).json({ error: '请求体过大' });
+      return;
+    }
+    console.error('[express]', err);
+    res.status(500).json({ error: '服务器内部错误' });
+  });
 
   return {
     app,

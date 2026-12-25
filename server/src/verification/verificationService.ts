@@ -6,6 +6,7 @@ import type { FocusService } from '../focus/focusService';
 import { calculateTaskReward, type TaskReward } from '../focus/rewardCalc';
 import { parseStrictIsoTimestamp, type TaskRow } from '../tasks/scheduleRules';
 import { mapTaskRow } from '../tasks/taskService';
+import { InvalidImageUrlError, normalizeOptionalImageUrl } from './imageValidation';
 
 export class VerificationError extends Error {
   readonly status: number;
@@ -102,19 +103,15 @@ function normalizeOptionalText(value: unknown, label: string): string | null {
   return trimmed.length > 0 ? trimmed : null;
 }
 
-function normalizeOptionalImageUrl(value: unknown): string | null {
-  const trimmed = normalizeOptionalText(value, '图片地址');
-  if (!trimmed) {
-    return null;
+function parseTaskImageUrl(value: unknown): string | null {
+  try {
+    return normalizeOptionalImageUrl(value, '图片地址');
+  } catch (err) {
+    if (err instanceof InvalidImageUrlError) {
+      throw new VerificationError(400, err.message);
+    }
+    throw err;
   }
-  if (
-    !trimmed.startsWith('/uploads/') &&
-    !trimmed.startsWith('http://') &&
-    !trimmed.startsWith('https://')
-  ) {
-    throw new VerificationError(400, '图片地址格式无效');
-  }
-  return trimmed;
 }
 
 export function createVerificationService(
@@ -249,7 +246,7 @@ export function createVerificationService(
       }
 
       const note = normalizeOptionalText(input.note, '打卡备注');
-      const imageUrl = normalizeOptionalImageUrl(input.imageUrl);
+      const imageUrl = parseTaskImageUrl(input.imageUrl);
 
       if (task.verification_type === 'quality_review' && !imageUrl) {
         throw new VerificationError(400, '请先上传作业完成照片');
