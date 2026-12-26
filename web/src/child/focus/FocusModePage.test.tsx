@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import type { FocusSessionDTO, RealtimeEvent, TaskInstanceDTO } from '@doudou/shared';
-import { api, type FocusStatusResponse, type SubmitTaskResponse } from '../../lib/api';
+import { api, ApiError, type FocusStatusResponse, type SubmitTaskResponse } from '../../lib/api';
 import { ChildLayout } from '../ChildLayout';
 import { FocusModePage } from './FocusModePage';
 
@@ -990,5 +990,72 @@ describe('FocusModePage & useFocusGuard', () => {
       URL.createObjectURL = origCreateObjectUrl;
       URL.revokeObjectURL = origRevokeObjectUrl;
     }
+  });
+
+  it('re-syncs task status on visibilitychange visible and WS state_snapshot, exiting to /child when force-stopped or withdrawn while backgrounded', async () => {
+    // Part A: offscreen_timer task force-stopped while child used another iPad app (missed WS event)
+    const offscreenTask = makeTask({
+      id: 'task-bg-stopped',
+      title: '英语背单词 App',
+      focusMode: 'offscreen_timer',
+      status: 'focusing',
+    });
+    const getStatusSpy = vi
+      .spyOn(api, 'getFocusStatus')
+      .mockResolvedValueOnce(makeFocusStatus({ task: offscreenTask, elapsedSeconds: 120 }))
+      .mockResolvedValueOnce(
+        makeFocusStatus({
+          task: { ...offscreenTask, status: 'pending' },
+          session: null,
+          elapsedSeconds: 0,
+          canSubmit: false,
+        }),
+      );
+
+    const { unmount } = renderFocusPageInLayout('task-bg-stopped');
+    expect(await screen.findByText('英语背单词 App')).toBeInTheDocument();
+
+    act(() => {
+      setVisibilityState('hidden');
+      document.dispatchEvent(new Event('visibilitychange'));
+      setVisibilityState('visible');
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+
+    expect(await screen.findByTestId('today-page')).toBeInTheDocument();
+    expect(getStatusSpy).toHaveBeenCalledTimes(2);
+    unmount();
+
+    // Part B: WS reconnect emits state_snapshot after task was withdrawn while disconnected (404)
+    mockAcquireWakeLock.mockClear();
+    mockReleaseWakeLock.mockClear();
+    const deskTask = makeTask({
+      id: 'task-ws-reconn',
+      title: '练字任务',
+      focusMode: 'desktop_companion',
+      status: 'focusing',
+    });
+    getStatusSpy
+      .mockResolvedValueOnce(makeFocusStatus({ task: deskTask, elapsedSeconds: 60 }))
+      .mockRejectedValueOnce(new ApiError(404, '任务不存在'));
+
+    renderFocusPageInLayout('task-ws-reconn');
+    expect(await screen.findByText('练字任务')).toBeInTheDocument();
+    await waitFor(() => {
+      expect(mockAcquireWakeLock).toHaveBeenCalledTimes(1);
+    });
+
+    act(() => {
+      emitWsEvent({
+        type: 'state_snapshot',
+        timestamp: '2026-12-25T16:35:00+08:00',
+        payload: { state: 'idle', activeTask: null },
+      });
+    });
+
+    expect(await screen.findByTestId('today-page')).toBeInTheDocument();
+    await waitFor(() => {
+      expect(mockReleaseWakeLock).toHaveBeenCalledTimes(1);
+    });
   });
 });

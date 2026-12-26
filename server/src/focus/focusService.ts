@@ -97,7 +97,6 @@ function computeElapsedSeconds(
 
 function evaluateCanSubmit(
   task: Pick<TaskRow, 'verification_type' | 'status' | 'timing_semantic' | 'estimated_minutes'>,
-  session: FocusSessionRow | undefined,
   elapsedSeconds: number,
 ): boolean {
   if (task.verification_type === 'screen_time_screenshot') {
@@ -106,8 +105,7 @@ function evaluateCanSubmit(
   if (task.status === 'rework_required') {
     return true;
   }
-  const hasStarted =
-    task.status === 'focusing' || task.status === 'focus_paused' || session !== undefined;
+  const hasStarted = task.status === 'focusing' || task.status === 'focus_paused';
   if (task.timing_semantic === 'deliverable') {
     return hasStarted;
   }
@@ -121,7 +119,7 @@ function buildStatusResult(
 ): FocusStatusResult {
   const session = sessionRow ? mapSessionRow(sessionRow) : null;
   const elapsedSeconds = computeElapsedSeconds(taskRow, sessionRow, currentNow);
-  const canSubmit = evaluateCanSubmit(taskRow, sessionRow, elapsedSeconds);
+  const canSubmit = evaluateCanSubmit(taskRow, elapsedSeconds);
   const previewReward = calculateTaskReward(
     taskRow.base_beads,
     taskRow.on_time_rare_beads,
@@ -204,6 +202,16 @@ export function createFocusService(
     return row;
   }
 
+  function getEffectiveSession(task: TaskRow): FocusSessionRow | undefined {
+    if (task.status === 'pending' || task.status === 'buffer_active') {
+      return undefined;
+    }
+    if (task.status === 'focusing' || task.status === 'focus_paused') {
+      return selectActiveSessionByTaskStmt.get(task.id) as FocusSessionRow | undefined;
+    }
+    return selectLatestSessionByTaskStmt.get(task.id) as FocusSessionRow | undefined;
+  }
+
   const runActivateBufferTx = db.transaction((taskId: string, currentNow: Date) => {
     const task = requireTask(taskId);
     if (task.buffer_used !== 0) {
@@ -279,18 +287,18 @@ export function createFocusService(
   const runReportLeaveTx = db.transaction(
     (taskId: string, awaySeconds: number, currentNow: Date) => {
       const task = requireTask(taskId);
-      const latestSession = selectLatestSessionByTaskStmt.get(taskId) as FocusSessionRow | undefined;
+      const effectiveSession = getEffectiveSession(task);
 
       if (task.focus_mode === 'offscreen_timer') {
         return {
-          result: buildStatusResult(task, latestSession, currentNow),
+          result: buildStatusResult(task, effectiveSession, currentNow),
           shouldEmit: false,
         };
       }
 
       if (awaySeconds <= LEAVE_GRACE_SECONDS || task.status !== 'focusing') {
         return {
-          result: buildStatusResult(task, latestSession, currentNow),
+          result: buildStatusResult(task, effectiveSession, currentNow),
           shouldEmit: false,
         };
       }
@@ -384,20 +392,20 @@ export function createFocusService(
 
   function getFocusElapsedSeconds(taskId: string, currentNow: Date = now()): number {
     const task = requireTask(taskId);
-    const session = selectLatestSessionByTaskStmt.get(taskId) as FocusSessionRow | undefined;
+    const session = getEffectiveSession(task);
     return computeElapsedSeconds(task, session, currentNow);
   }
 
   function canSubmitFocus(taskId: string, currentNow: Date = now()): boolean {
     const task = requireTask(taskId);
-    const session = selectLatestSessionByTaskStmt.get(taskId) as FocusSessionRow | undefined;
+    const session = getEffectiveSession(task);
     const elapsedSeconds = computeElapsedSeconds(task, session, currentNow);
-    return evaluateCanSubmit(task, session, elapsedSeconds);
+    return evaluateCanSubmit(task, elapsedSeconds);
   }
 
   function getFocusStatus(taskId: string, currentNow: Date = now()): FocusStatusResult {
     const task = requireTask(taskId);
-    const session = selectLatestSessionByTaskStmt.get(taskId) as FocusSessionRow | undefined;
+    const session = getEffectiveSession(task);
     return buildStatusResult(task, session, currentNow);
   }
 

@@ -127,6 +127,13 @@ CREATE TABLE IF NOT EXISTS interaction_events (
   created_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS withdrawn_template_dates (
+  template_id TEXT NOT NULL,
+  scheduled_date TEXT NOT NULL,
+  withdrawn_at TEXT NOT NULL,
+  PRIMARY KEY (template_id, scheduled_date)
+);
+
 CREATE INDEX IF NOT EXISTS idx_task_instances_date
   ON task_instances(scheduled_date, sort_order);
 

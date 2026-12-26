@@ -84,14 +84,10 @@ function CreateTaskModal({ onClose, onCreated }: CreateTaskModalProps) {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [conflicts, setConflicts] = useState<TaskConflictDTO[] | null>(null);
-  const [pendingAdhocPayload, setPendingAdhocPayload] = useState<CreateAdhocTaskPayload | null>(
-    null,
-  );
 
   const clearConflictState = () => {
     if (conflicts) {
       setConflicts(null);
-      setPendingAdhocPayload(null);
     }
   };
 
@@ -110,6 +106,61 @@ function CreateTaskModal({ onClose, onCreated }: CreateTaskModalProps) {
     const defaults = defaultByVerification(next);
     setFocusMode(defaults.focusMode);
     setTimingSemantic(defaults.timingSemantic);
+    clearConflictState();
+  };
+
+  const buildValidatedPayload = ():
+    | {
+        title: string;
+        verificationType: VerificationType;
+        focusMode: FocusMode;
+        timingSemantic: TimingSemantic;
+        estimatedMinutes: number;
+        baseBeads: number;
+        trimmedStart: string;
+        latestDeadlineHhmm: string;
+      }
+    | null => {
+    const trimmedTitle = title.trim();
+    if (!trimmedTitle) {
+      setError('请填写任务标题');
+      return null;
+    }
+    const mins = Number(estimatedMinutes);
+    if (!Number.isInteger(mins) || mins < 1) {
+      setError('预计时长必须是大于等于 1 的整数分钟');
+      return null;
+    }
+    const beads = Number(baseBeads);
+    if (!Number.isInteger(beads) || beads < 0) {
+      setError('基础豆数必须是大于等于 0 的整数');
+      return null;
+    }
+    if (!isValidHhmm(latestDeadlineHhmm)) {
+      setError('请填写有效的最晚截止时间');
+      return null;
+    }
+    const trimmedStart = startHhmm.trim();
+    if (trimmedStart) {
+      if (!isValidHhmm(trimmedStart)) {
+        setError('开始时间格式应为 HH:MM');
+        return null;
+      }
+      if (trimmedStart > latestDeadlineHhmm) {
+        setError('开始时间不能晚于最晚截止时间');
+        return null;
+      }
+    }
+    return {
+      title: trimmedTitle,
+      verificationType,
+      focusMode,
+      timingSemantic,
+      estimatedMinutes: mins,
+      baseBeads: beads,
+      trimmedStart,
+      latestDeadlineHhmm,
+    };
   };
 
   const submitAdhocTask = async (payload: CreateAdhocTaskPayload) => {
@@ -118,7 +169,6 @@ function CreateTaskModal({ onClose, onCreated }: CreateTaskModalProps) {
     try {
       await api.createAdhocTask(token, payload);
       setConflicts(null);
-      setPendingAdhocPayload(null);
       onCreated('adhoc', payload.title);
     } catch (err) {
       if (
@@ -129,11 +179,9 @@ function CreateTaskModal({ onClose, onCreated }: CreateTaskModalProps) {
         err.conflicts.length > 0
       ) {
         setConflicts(err.conflicts);
-        setPendingAdhocPayload(payload);
         setError(null);
       } else {
         setConflicts(null);
-        setPendingAdhocPayload(null);
         setError(err instanceof Error ? err.message : '保存任务失败，请稍后重试');
       }
     } finally {
@@ -146,47 +194,21 @@ function CreateTaskModal({ onClose, onCreated }: CreateTaskModalProps) {
     if (submitting) {
       return;
     }
-    const trimmedTitle = title.trim();
-    if (!trimmedTitle) {
-      setError('请填写任务标题');
+    const validated = buildValidatedPayload();
+    if (!validated) {
       return;
-    }
-    const mins = Number(estimatedMinutes);
-    if (!Number.isInteger(mins) || mins < 1) {
-      setError('预计时长必须是大于等于 1 的整数分钟');
-      return;
-    }
-    const beads = Number(baseBeads);
-    if (!Number.isInteger(beads) || beads < 0) {
-      setError('基础豆数必须是大于等于 0 的整数');
-      return;
-    }
-    if (!isValidHhmm(latestDeadlineHhmm)) {
-      setError('请填写有效的最晚截止时间');
-      return;
-    }
-    const trimmedStart = startHhmm.trim();
-    if (trimmedStart) {
-      if (!isValidHhmm(trimmedStart)) {
-        setError('开始时间格式应为 HH:MM');
-        return;
-      }
-      if (trimmedStart > latestDeadlineHhmm) {
-        setError('开始时间不能晚于最晚截止时间');
-        return;
-      }
     }
 
     if (mode === 'adhoc') {
       await submitAdhocTask({
-        title: trimmedTitle,
-        verificationType,
-        focusMode,
-        timingSemantic,
-        estimatedMinutes: mins,
-        baseBeads: beads,
-        latestDeadlineHhmm,
-        ...(trimmedStart ? { plannedStartHhmm: trimmedStart } : {}),
+        title: validated.title,
+        verificationType: validated.verificationType,
+        focusMode: validated.focusMode,
+        timingSemantic: validated.timingSemantic,
+        estimatedMinutes: validated.estimatedMinutes,
+        baseBeads: validated.baseBeads,
+        latestDeadlineHhmm: validated.latestDeadlineHhmm,
+        ...(validated.trimmedStart ? { plannedStartHhmm: validated.trimmedStart } : {}),
       });
       return;
     }
@@ -194,21 +216,20 @@ function CreateTaskModal({ onClose, onCreated }: CreateTaskModalProps) {
     setSubmitting(true);
     setError(null);
     setConflicts(null);
-    setPendingAdhocPayload(null);
     try {
       await api.createTemplate(token, {
-        title: trimmedTitle,
-        verificationType,
-        focusMode,
-        timingSemantic,
-        estimatedMinutes: mins,
-        baseBeads: beads,
-        suggestedStartHhmm: trimmedStart || null,
-        latestDeadlineHhmm,
+        title: validated.title,
+        verificationType: validated.verificationType,
+        focusMode: validated.focusMode,
+        timingSemantic: validated.timingSemantic,
+        estimatedMinutes: validated.estimatedMinutes,
+        baseBeads: validated.baseBeads,
+        suggestedStartHhmm: validated.trimmedStart || null,
+        latestDeadlineHhmm: validated.latestDeadlineHhmm,
         isDailyRepeat: true,
         active: true,
       });
-      onCreated('template', trimmedTitle);
+      onCreated('template', validated.title);
     } catch (err) {
       setError(err instanceof Error ? err.message : '保存任务失败，请稍后重试');
     } finally {
@@ -217,10 +238,24 @@ function CreateTaskModal({ onClose, onCreated }: CreateTaskModalProps) {
   };
 
   const handleIgnoreConflictPublish = async () => {
-    if (!pendingAdhocPayload || submitting) {
+    if (submitting) {
       return;
     }
-    await submitAdhocTask({ ...pendingAdhocPayload, allowConflict: true });
+    const validated = buildValidatedPayload();
+    if (!validated) {
+      return;
+    }
+    await submitAdhocTask({
+      title: validated.title,
+      verificationType: validated.verificationType,
+      focusMode: validated.focusMode,
+      timingSemantic: validated.timingSemantic,
+      estimatedMinutes: validated.estimatedMinutes,
+      baseBeads: validated.baseBeads,
+      latestDeadlineHhmm: validated.latestDeadlineHhmm,
+      ...(validated.trimmedStart ? { plannedStartHhmm: validated.trimmedStart } : {}),
+      allowConflict: true,
+    });
   };
 
   return (
@@ -294,6 +329,7 @@ function CreateTaskModal({ onClose, onCreated }: CreateTaskModalProps) {
               onChange={(e) => {
                 setTitle(e.target.value);
                 if (error) setError(null);
+                clearConflictState();
               }}
               placeholder="例如：数学计算 2 页、整理书桌"
               className="min-h-[46px] w-full rounded-2xl border border-line bg-cream/70 px-3.5 text-sm text-ink focus:border-mint-deep focus:bg-paper focus:outline-none"
@@ -324,7 +360,10 @@ function CreateTaskModal({ onClose, onCreated }: CreateTaskModalProps) {
               <select
                 id={focusId}
                 value={focusMode}
-                onChange={(e) => setFocusMode(e.target.value as FocusMode)}
+                onChange={(e) => {
+                  setFocusMode(e.target.value as FocusMode);
+                  clearConflictState();
+                }}
                 className="min-h-[46px] w-full rounded-2xl border border-line bg-cream/70 px-3 text-xs text-ink focus:border-mint-deep focus:bg-paper focus:outline-none"
               >
                 <option value="desktop_companion">{FOCUS_MODE_LABELS.desktop_companion}</option>
@@ -338,7 +377,10 @@ function CreateTaskModal({ onClose, onCreated }: CreateTaskModalProps) {
               <select
                 id={timingId}
                 value={timingSemantic}
-                onChange={(e) => setTimingSemantic(e.target.value as TimingSemantic)}
+                onChange={(e) => {
+                  setTimingSemantic(e.target.value as TimingSemantic);
+                  clearConflictState();
+                }}
                 className="min-h-[46px] w-full rounded-2xl border border-line bg-cream/70 px-3 text-xs text-ink focus:border-mint-deep focus:bg-paper focus:outline-none"
               >
                 <option value="deliverable">交付型</option>
@@ -383,7 +425,10 @@ function CreateTaskModal({ onClose, onCreated }: CreateTaskModalProps) {
                 min={0}
                 step={1}
                 value={baseBeads}
-                onChange={(e) => setBaseBeads(e.target.value)}
+                onChange={(e) => {
+                  setBaseBeads(e.target.value);
+                  clearConflictState();
+                }}
                 className="min-h-[46px] w-full rounded-2xl border border-line bg-cream/70 px-3 text-sm tabular-nums text-ink focus:border-mint-deep focus:bg-paper focus:outline-none"
               />
             </div>

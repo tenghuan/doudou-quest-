@@ -1035,4 +1035,123 @@ describe('Task creation & child 30-min reschedule lock', () => {
       .get(task.id) as { cnt: number };
     expect(ledgerCount.cnt).toBe(0);
   });
+
+  it('does not recreate a withdrawn daily template task on subsequent today queries, while still generating next day', async () => {
+    currentNow = parseShanghaiDateTime('2026-12-25', '10:00');
+    const tplRes = await request(app)
+      .post('/api/templates')
+      .set('Authorization', `Bearer ${parentToken}`)
+      .send({
+        title: '每日古诗背诵',
+        verificationType: 'habit_checkin',
+        focusMode: 'offscreen_timer',
+        timingSemantic: 'duration_target',
+        estimatedMinutes: 15,
+        baseBeads: 3,
+        suggestedStartHhmm: '16:00',
+        latestDeadlineHhmm: '20:00',
+        isDailyRepeat: true,
+      });
+    expect(tplRes.status).toBe(201);
+
+    const todayBefore = await request(app).get('/api/tasks/today');
+    expect(todayBefore.status).toBe(200);
+    const todayTask = todayBefore.body.tasks.find(
+      (t: { title: string }) => t.title === '每日古诗背诵',
+    );
+    expect(todayTask).toBeDefined();
+
+    // Parent withdraws today's instance of the daily template
+    const delRes = await request(app)
+      .delete(`/api/tasks/${todayTask.id}`)
+      .set('Authorization', `Bearer ${parentToken}`);
+    expect(delRes.status).toBe(200);
+
+    // Subsequent GET /api/tasks/today MUST NOT resurrect today's withdrawn task
+    const todayAfter = await request(app).get('/api/tasks/today');
+    expect(todayAfter.status).toBe(200);
+    expect(
+      todayAfter.body.tasks.some((t: { title: string }) => t.title === '每日古诗背诵'),
+    ).toBe(false);
+
+    // Next morning, daily template instantiates normally for the new day
+    currentNow = parseShanghaiDateTime('2026-12-26', '09:00');
+    const tomorrow = await request(app).get('/api/tasks/today');
+    expect(tomorrow.status).toBe(200);
+    expect(
+      tomorrow.body.tasks.some((t: { title: string }) => t.title === '每日古诗背诵'),
+    ).toBe(true);
+  });
+
+  it('blocks withdrawing rework_required or already-precredited tasks to protect bead ledger consistency', async () => {
+    currentNow = parseShanghaiDateTime('2026-12-25', '15:55');
+    const task = await createTaskAsParent({
+      title: '数学订正作业',
+      verificationType: 'quality_review',
+      focusMode: 'desktop_companion',
+      timingSemantic: 'deliverable',
+      estimatedMinutes: 20,
+      baseBeads: 4,
+      plannedStartHhmm: '16:00',
+      latestDeadlineHhmm: '18:00',
+    });
+
+    await request(app).post(`/api/tasks/${task.id}/focus/start`).send();
+    const submitRes = await request(app)
+      .post(`/api/tasks/${task.id}/submit`)
+      .send({ imageUrls: ['/uploads/hw-1.jpg'] });
+    expect(submitRes.status).toBe(200);
+
+    const reworkRes = await request(app)
+      .post(`/api/tasks/${task.id}/rework`)
+      .set('Authorization', `Bearer ${parentToken}`)
+      .send({ reason: '第 2 题漏写单位' });
+    expect(reworkRes.status).toBe(200);
+    expect(reworkRes.body.task.status).toBe('rework_required');
+
+    // Withdrawing rework_required task must be rejected with 409 to protect bead ledger
+    const delRework = await request(app)
+      .delete(`/api/tasks/${task.id}`)
+      .set('Authorization', `Bearer ${parentToken}`);
+    expect(delRework.status).toBe(409);
+
+    const stillExists = db
+      .prepare('SELECT status FROM task_instances WHERE id = ?')
+      .get(task.id) as { status: string } | undefined;
+    expect(stillExists?.status).toBe('rework_required');
+  });
+
+  it('resets focus status to session=null, elapsedSeconds=0, canSubmit=false and blocks direct submit after force-stop', async () => {
+    currentNow = parseShanghaiDateTime('2026-12-25', '15:55');
+    const task = await createTaskAsParent({
+      title: '强停后不可直接提交的作业',
+      verificationType: 'quality_review',
+      focusMode: 'desktop_companion',
+      timingSemantic: 'deliverable',
+      estimatedMinutes: 20,
+      baseBeads: 4,
+      plannedStartHhmm: '16:00',
+      latestDeadlineHhmm: '18:00',
+    });
+
+    await request(app).post(`/api/tasks/${task.id}/focus/start`).send();
+    currentNow = parseShanghaiDateTime('2026-12-25', '16:00');
+    const stopRes = await request(app)
+      .post(`/api/tasks/${task.id}/force-stop`)
+      .set('Authorization', `Bearer ${parentToken}`);
+    expect(stopRes.status).toBe(200);
+
+    const statusRes = await request(app).get(`/api/tasks/${task.id}/focus/status`);
+    expect(statusRes.status).toBe(200);
+    expect(statusRes.body.task.status).toBe('pending');
+    expect(statusRes.body.session).toBeNull();
+    expect(statusRes.body.elapsedSeconds).toBe(0);
+    expect(statusRes.body.canSubmit).toBe(false);
+
+    // Direct submit while pending after force-stop must be rejected
+    const submitRes = await request(app)
+      .post(`/api/tasks/${task.id}/submit`)
+      .send({ imageUrls: ['/uploads/bypass.jpg'] });
+    expect(submitRes.status).toBe(409);
+  });
 });

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import {
   AlertCircle,
@@ -14,7 +14,8 @@ import {
   Smartphone,
   Sparkles,
 } from 'lucide-react';
-import { api, type FocusStatusResponse } from '../../lib/api';
+import type { TaskInstanceDTO } from '@doudou/shared';
+import { ApiError, api, type FocusStatusResponse } from '../../lib/api';
 import {
   FOCUS_MODE_LABELS,
   VERIFICATION_LABELS,
@@ -59,8 +60,13 @@ export function FocusModePage() {
   const [actionError, setActionError] = useState<string | null>(null);
   const [submitModalOpen, setSubmitModalOpen] = useState(false);
 
+  const taskRef = useRef<TaskInstanceDTO | null>(null);
+  const wasHiddenRef = useRef(false);
+  const syncInFlightRef = useRef(false);
+
   const applyStatus = useCallback((next: FocusStatusResponse) => {
     const now = Date.now();
+    taskRef.current = next.task;
     setFocusStatus(next);
     setTimerAnchor({ syncedElapsedSeconds: next.elapsedSeconds, syncedAtMs: now });
     setNowMs(now);
@@ -125,7 +131,57 @@ export function FocusModePage() {
     task.verificationType !== 'screen_time_screenshot' &&
     (task.status === 'focusing' || task.status === 'focus_paused');
 
-  // 家长强制停止或撤回当前任务时，立刻关闭弹窗并返回今日计划（卸载后自动释放 Wake Lock）
+  const resyncTaskStatus = useCallback(
+    async (source: 'visibility' | 'snapshot') => {
+      const current = taskRef.current;
+      if (!taskId || !current || syncInFlightRef.current) {
+        return;
+      }
+      if (
+        current.status === 'completed' ||
+        current.status === 'submitted_precredited' ||
+        current.status === 'missed'
+      ) {
+        return;
+      }
+      const wasActive =
+        current.status === 'focusing' ||
+        current.status === 'focus_paused' ||
+        current.status === 'buffer_active';
+
+      syncInFlightRef.current = true;
+      try {
+        const next = await api.getFocusStatus(taskId);
+        if (wasActive && next.task.status === 'pending') {
+          setSubmitModalOpen(false);
+          navigate('/child', { replace: true });
+          return;
+        }
+        if (source === 'snapshot' || current.focusMode === 'offscreen_timer') {
+          if (
+            !(
+              source === 'visibility' &&
+              current.status === 'focus_paused' &&
+              next.task.status === 'focusing'
+            )
+          ) {
+            applyStatus(next);
+          }
+        }
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 404) {
+          setSubmitModalOpen(false);
+          navigate('/child', { replace: true });
+        }
+      } finally {
+        syncInFlightRef.current = false;
+      }
+    },
+    [taskId, navigate, applyStatus],
+  );
+
+  // 家长强制停止或撤回当前任务时，立刻关闭弹窗并返回今日计划（卸载后自动释放 Wake Lock）；
+  // 若 iPad 切后台挂起期间错失瞬时事件，WS 重连 state_snapshot 或切回前台时也会重新复核状态
   useEffect(() => {
     if (!taskId) {
       return;
@@ -137,9 +193,33 @@ export function FocusModePage() {
       ) {
         setSubmitModalOpen(false);
         navigate('/child', { replace: true });
+        return;
+      }
+      if (event.type === 'state_snapshot') {
+        void resyncTaskStatus('snapshot');
       }
     });
-  }, [taskId, subscribeRealtimeEvent, navigate]);
+  }, [taskId, subscribeRealtimeEvent, navigate, resyncTaskStatus]);
+
+  useEffect(() => {
+    if (!taskId) {
+      return;
+    }
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        wasHiddenRef.current = true;
+        return;
+      }
+      if (wasHiddenRef.current) {
+        wasHiddenRef.current = false;
+        void resyncTaskStatus('visibility');
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, [taskId, resyncTaskStatus]);
 
   // 正在倒计时且未打开拍照提交弹窗时，启用防离开守卫（避免拍照调用系统相机时误判离开）
   useFocusGuard({

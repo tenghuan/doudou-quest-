@@ -1196,4 +1196,90 @@ describe('Parent UI workflows', () => {
     expect(within(lightbox).getByText('2 / 3')).toBeInTheDocument();
     expect(within(lightbox).getByRole('img')).toHaveAttribute('src', '/uploads/p2.jpg');
   });
+
+  it('TaskManagePage clears stale conflict panel when parent edits non-time fields so edited title/beads are never dropped', async () => {
+    window.localStorage.setItem(PARENT_TOKEN_STORAGE_KEY, 'tok-parent');
+    vi.spyOn(api, 'checkParentAuth').mockResolvedValue({ ok: true, deviceLabel: '家长小米手机' });
+    vi.spyOn(api, 'listTemplates').mockResolvedValue([]);
+
+    const conflicts = [
+      {
+        id: 't-existing',
+        title: '英语听力 15 分钟',
+        plannedStartAt: '2026-12-25T17:00:00+08:00',
+        estimatedMinutes: 30,
+      },
+    ];
+    const createAdhocSpy = vi
+      .spyOn(api, 'createAdhocTask')
+      .mockRejectedValueOnce(
+        new ApiError(409, '时间冲突', 'SCHEDULE_CONFLICT', conflicts),
+      )
+      .mockRejectedValueOnce(
+        new ApiError(409, '时间冲突', 'SCHEDULE_CONFLICT', conflicts),
+      )
+      .mockResolvedValueOnce(makeTask({ id: 'adhoc-edited', title: '口算练习 3 页', baseBeads: 5 }));
+
+    renderParentApp('/parent/tasks');
+    fireEvent.click(await screen.findByRole('button', { name: /\+ 派发任务/ }));
+    const dialog = screen.getByRole('dialog', { name: '派发任务' });
+
+    fireEvent.change(within(dialog).getByLabelText('任务标题'), { target: { value: '口算练习 2 页' } });
+    fireEvent.change(within(dialog).getByLabelText(/开始时间/), { target: { value: '17:15' } });
+    fireEvent.change(within(dialog).getByLabelText('最晚截止时间'), { target: { value: '20:30' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: '确认派发' }));
+
+    expect(await within(dialog).findByRole('button', { name: '忽略冲突，仍要发布' })).toBeInTheDocument();
+
+    // Parent edits title & baseBeads after conflict alert appears -> stale conflict alert must clear
+    fireEvent.change(within(dialog).getByLabelText('任务标题'), { target: { value: '口算练习 3 页' } });
+    fireEvent.change(within(dialog).getByLabelText('基础豆数'), { target: { value: '5' } });
+    expect(within(dialog).queryByRole('button', { name: '忽略冲突，仍要发布' })).not.toBeInTheDocument();
+
+    // Re-submit -> gets fresh conflict -> ignore publishes LIVE edited values
+    fireEvent.click(within(dialog).getByRole('button', { name: '确认派发' }));
+    fireEvent.click(await within(dialog).findByRole('button', { name: '忽略冲突，仍要发布' }));
+
+    await waitFor(() => {
+      expect(createAdhocSpy).toHaveBeenLastCalledWith(
+        'tok-parent',
+        expect.objectContaining({
+          title: '口算练习 3 页',
+          baseBeads: 5,
+          allowConflict: true,
+        }),
+      );
+    });
+  });
+
+  it('LiveDashboardPage does not show withdraw button on rework_required tasks (today or overnight)', async () => {
+    window.localStorage.setItem(PARENT_TOKEN_STORAGE_KEY, 'tok-parent');
+    vi.spyOn(api, 'checkParentAuth').mockResolvedValue({ ok: true, deviceLabel: '家长小米手机' });
+
+    const todayRework = makeTask({
+      id: 't-rework-today',
+      title: '今日待补交作业',
+      status: 'rework_required',
+      reworkReason: '模糊',
+    });
+    const overnightRework = makeTask({
+      id: 't-rework-old',
+      scheduledDate: '2026-12-24',
+      title: '昨日待补交作业',
+      status: 'rework_required',
+      reworkReason: '漏题',
+    });
+
+    vi.spyOn(api, 'getTodayTasks').mockResolvedValue({
+      date: '2026-12-25',
+      tasks: [todayRework],
+      reworkTasks: [overnightRework],
+    });
+
+    renderParentApp('/parent');
+    const todayCard = await screen.findByTestId('parent-task-t-rework-today');
+    const oldCard = screen.getByTestId('parent-task-t-rework-old');
+    expect(within(todayCard).queryByRole('button', { name: '撤回' })).not.toBeInTheDocument();
+    expect(within(oldCard).queryByRole('button', { name: '撤回' })).not.toBeInTheDocument();
+  });
 });

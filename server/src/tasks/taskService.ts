@@ -357,6 +357,19 @@ export function createTaskService(
     'UPDATE focus_sessions SET ended_at = ? WHERE task_id = ? AND ended_at IS NULL',
   );
   const deleteTaskByIdStmt = db.prepare('DELETE FROM task_instances WHERE id = ?');
+  const selectWithdrawnTemplateIdsByDateStmt = db.prepare(
+    'SELECT template_id FROM withdrawn_template_dates WHERE scheduled_date = ?',
+  );
+  const insertWithdrawnTemplateDateStmt = db.prepare(`
+    INSERT OR IGNORE INTO withdrawn_template_dates (template_id, scheduled_date, withdrawn_at)
+    VALUES (?, ?, ?)
+  `);
+  const deleteWithdrawnDatesByTemplateStmt = db.prepare(
+    'DELETE FROM withdrawn_template_dates WHERE template_id = ?',
+  );
+  const selectPrecreditLedgerByTaskStmt = db.prepare(
+    "SELECT 1 FROM bead_ledger WHERE ref_type = 'task' AND ref_id = ? AND reason = 'task_precredit' LIMIT 1",
+  );
   const forceStopResetTaskStmt = db.prepare(`
     UPDATE task_instances
     SET status = 'pending',
@@ -386,9 +399,16 @@ export function createTaskService(
       const isToday = dateStr === getShanghaiDateStr(currentNow);
       const nowMs = currentNow.getTime();
       const templates = selectActiveDailyTemplatesStmt.all() as TaskTemplateRow[];
+      const withdrawnRows = selectWithdrawnTemplateIdsByDateStmt.all(dateStr) as Array<{
+        template_id: string;
+      }>;
+      const withdrawnTemplateIds = new Set(withdrawnRows.map((r) => r.template_id));
       const created: TaskInstanceDTO[] = [];
 
       for (const tpl of templates) {
+        if (withdrawnTemplateIds.has(tpl.id)) {
+          continue;
+        }
         const latestDeadlineDate = parseShanghaiDateTime(dateStr, tpl.latest_deadline_hhmm);
         if (isToday && latestDeadlineDate.getTime() <= nowMs) {
           continue;
@@ -515,6 +535,7 @@ export function createTaskService(
     if (info.changes === 0) {
       throw new TaskError(404, '任务模板不存在');
     }
+    deleteWithdrawnDatesByTemplateStmt.run(id);
     return { deleted: true, id };
   }
 
@@ -772,15 +793,20 @@ export function createTaskService(
     if (!row) {
       throw new TaskError(404, '任务不存在');
     }
-    const withdrawable = new Set([
-      'pending',
-      'buffer_active',
-      'focusing',
-      'focus_paused',
-      'rework_required',
-    ]);
+    const withdrawable = new Set(['pending', 'buffer_active', 'focusing', 'focus_paused']);
     if (!withdrawable.has(row.status)) {
-      throw new TaskError(409, '该任务已提交或已结算，不能撤回');
+      throw new TaskError(409, '该任务已提交、待补充或已结算，不能撤回');
+    }
+    const hasPrecredit =
+      row.precredited_base_beads > 0 ||
+      row.precredited_rare_beads > 0 ||
+      row.precredited_wish_points > 0 ||
+      Boolean(selectPrecreditLedgerByTaskStmt.get(id));
+    if (hasPrecredit) {
+      throw new TaskError(409, '该任务已预发拼豆或进入验收流程，不能撤回');
+    }
+    if (row.template_id !== null) {
+      insertWithdrawnTemplateDateStmt.run(row.template_id, row.scheduled_date, timestamp);
     }
     closeOpenFocusSessionsByTaskStmt.run(timestamp, id);
     deleteTaskByIdStmt.run(id);

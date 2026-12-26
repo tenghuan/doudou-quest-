@@ -772,17 +772,6 @@ export function LiveDashboardPage() {
               {task.reworkReason ? (
                 <p className="mt-1 text-xs text-ink-muted">{task.reworkReason}</p>
               ) : null}
-              <div className="mt-2 flex justify-end">
-                <button
-                  type="button"
-                  disabled={controlBusy}
-                  onClick={() => setWithdrawTarget(task)}
-                  className="inline-flex min-h-[44px] items-center gap-1 rounded-full border border-line bg-cream px-3 text-xs text-ink-muted transition hover:bg-blush/35 hover:text-ink"
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                  <span>撤回</span>
-                </button>
-              </div>
             </div>
           ))}
         </section>
@@ -818,8 +807,7 @@ export function LiveDashboardPage() {
                 task.status === 'focusing' ||
                 task.status === 'focus_paused' ||
                 task.status === 'buffer_active';
-              const canWithdrawDirect =
-                task.status === 'pending' || task.status === 'rework_required';
+              const canWithdrawDirect = task.status === 'pending';
               const overdue = task.status === 'pending' && isTaskOverdue(task, nowMs);
 
               return (
