@@ -1,15 +1,44 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
-import type { FocusSessionDTO, TaskInstanceDTO } from '@doudou/shared';
+import type { FocusSessionDTO, RealtimeEvent, TaskInstanceDTO } from '@doudou/shared';
 import { api, type FocusStatusResponse, type SubmitTaskResponse } from '../../lib/api';
+import { ChildLayout } from '../ChildLayout';
 import { FocusModePage } from './FocusModePage';
+
+const wsAnyHandlers = new Set<(event: RealtimeEvent) => void>();
+const mockWsClose = vi.fn();
+
+vi.mock('../../lib/wsClient', () => ({
+  createWsClient: vi.fn(() => ({
+    on: () => () => {},
+    onAny: (handler: (event: RealtimeEvent) => void) => {
+      wsAnyHandlers.add(handler);
+      return () => wsAnyHandlers.delete(handler);
+    },
+    onStateChange: () => () => {},
+    getState: () => 'open',
+    close: mockWsClose,
+  })),
+}));
+
+function emitWsEvent(event: RealtimeEvent) {
+  wsAnyHandlers.forEach((fn) => fn(event));
+}
 
 const mockReleaseWakeLock = vi.fn(() => Promise.resolve());
 const mockAcquireWakeLock = vi.fn(() => Promise.resolve(mockReleaseWakeLock));
 
 vi.mock('../../lib/pwaSupport', () => ({
   acquireWakeLock: () => mockAcquireWakeLock(),
+  getPwaCapabilities: () => ({
+    isSecureContext: false,
+    canPush: false,
+    canWakeLock: true,
+    isStandalone: false,
+    statusHint: '当前为测试模式',
+  }),
+  subscribeChildPush: vi.fn(),
 }));
 
 const mockCompressImage = vi.fn(async (file: File) => new Blob([file], { type: 'image/jpeg' }));
@@ -47,6 +76,7 @@ function makeTask(overrides: Partial<TaskInstanceDTO> = {}): TaskInstanceDTO {
     bufferUsed: false,
     bufferExpiresAt: null,
     submittedImageUrl: null,
+    submittedImageUrls: [],
     submittedNote: null,
     submittedAt: null,
     approvedAt: null,
@@ -119,11 +149,27 @@ function renderFocusPage(taskId = 'task-1') {
   );
 }
 
+function renderFocusPageInLayout(taskId = 'task-1') {
+  return render(
+    <MemoryRouter initialEntries={[`/child/focus/${taskId}`]}>
+      <Routes>
+        <Route path="/child" element={<ChildLayout />}>
+          <Route index element={<div data-testid="today-page">今日计划页</div>} />
+          <Route path="beads" element={<div data-testid="beads-page">拼豆画板页</div>} />
+          <Route path="focus/:taskId" element={<FocusModePage />} />
+        </Route>
+      </Routes>
+    </MemoryRouter>,
+  );
+}
+
 describe('FocusModePage & useFocusGuard', () => {
   beforeEach(() => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     vi.setSystemTime(new Date('2026-12-25T16:31:00+08:00'));
     setVisibilityState('visible');
+    wsAnyHandlers.clear();
+    mockWsClose.mockClear();
     mockReleaseWakeLock.mockClear();
     mockAcquireWakeLock.mockClear();
     mockCompressImage.mockClear();
@@ -236,7 +282,7 @@ describe('FocusModePage & useFocusGuard', () => {
     });
   });
 
-  it('offscreen_timer: displays "可锁屏放下 iPad 去锻炼，时间照常走" hint and does not call reportFocusLeave when page hides', async () => {
+  it('offscreen_timer: displays background-app friendly guidance and does not call reportFocusLeave when page hides', async () => {
     const offscreenTask = makeTask({
       id: 'task-off',
       title: '跳绳 1000 个',
@@ -258,7 +304,7 @@ describe('FocusModePage & useFocusGuard', () => {
 
     renderFocusPage('task-off');
     expect(await screen.findByText('跳绳 1000 个')).toBeInTheDocument();
-    expect(screen.getByText('可锁屏放下 iPad 去锻炼，时间照常走')).toBeInTheDocument();
+    expect(screen.getByText(/可切去其他 App 完成或锁屏锻炼/)).toBeInTheDocument();
     expect(mockAcquireWakeLock).not.toHaveBeenCalled();
 
     act(() => {
@@ -409,7 +455,7 @@ describe('FocusModePage & useFocusGuard', () => {
       expect(submitSpy).toHaveBeenCalledTimes(1);
     });
     expect(submitSpy).toHaveBeenCalledWith('task-submit', {
-      imageUrl: '/uploads/homework-1.jpg',
+      imageUrls: ['/uploads/homework-1.jpg'],
       note: '全部认真完成啦！',
     });
 
@@ -752,5 +798,197 @@ describe('FocusModePage & useFocusGuard', () => {
       expect(submitSpy).toHaveBeenCalledWith('task-habit', { note: '拉伸完好舒服' });
     });
     expect(await screen.findByText('豆豆叮咚落袋啦！')).toBeInTheDocument();
+  });
+
+  it('exits focus view and releases Wake Lock immediately on WS task_force_stopped or task_withdrawn for current task', async () => {
+    const focusingTask = makeTask({
+      id: 'task-live-stop',
+      title: '英语背诵',
+      focusMode: 'desktop_companion',
+      status: 'focusing',
+    });
+    vi.spyOn(api, 'getFocusStatus').mockResolvedValue(
+      makeFocusStatus({ task: focusingTask, elapsedSeconds: 90 }),
+    );
+
+    const { unmount } = renderFocusPageInLayout('task-live-stop');
+    expect(await screen.findByText('英语背诵')).toBeInTheDocument();
+    await waitFor(() => {
+      expect(mockAcquireWakeLock).toHaveBeenCalledTimes(1);
+    });
+
+    // Event for another task must NOT eject this focus page
+    act(() => {
+      emitWsEvent({
+        type: 'task_force_stopped',
+        timestamp: '2026-12-25T16:32:00+08:00',
+        taskId: 'other-task',
+        message: '其他任务已停止',
+      });
+    });
+    expect(screen.queryByTestId('today-page')).not.toBeInTheDocument();
+    expect(mockReleaseWakeLock).not.toHaveBeenCalled();
+
+    // Event for THIS task must release Wake Lock, navigate back to /child, and show calm toast
+    act(() => {
+      emitWsEvent({
+        type: 'task_force_stopped',
+        timestamp: '2026-12-25T16:32:05+08:00',
+        taskId: 'task-live-stop',
+        message: '家长已停止本次专注，稍后可重新开始',
+      });
+    });
+
+    expect(await screen.findByTestId('today-page')).toBeInTheDocument();
+    expect(screen.getByText('家长已停止本次专注，稍后可重新开始')).toBeInTheDocument();
+    await waitFor(() => {
+      expect(mockReleaseWakeLock).toHaveBeenCalledTimes(1);
+    });
+    unmount();
+
+    // Also verify task_withdrawn ejects cleanly
+    mockAcquireWakeLock.mockClear();
+    mockReleaseWakeLock.mockClear();
+    const withdrawnTask = makeTask({
+      id: 'task-live-withdraw',
+      title: '临时加练',
+      focusMode: 'desktop_companion',
+      status: 'focusing',
+    });
+    vi.spyOn(api, 'getFocusStatus').mockResolvedValue(
+      makeFocusStatus({ task: withdrawnTask, elapsedSeconds: 45 }),
+    );
+
+    renderFocusPageInLayout('task-live-withdraw');
+    expect(await screen.findByText('临时加练')).toBeInTheDocument();
+    await waitFor(() => {
+      expect(mockAcquireWakeLock).toHaveBeenCalledTimes(1);
+    });
+
+    act(() => {
+      emitWsEvent({
+        type: 'task_withdrawn',
+        timestamp: '2026-12-25T16:33:00+08:00',
+        taskId: 'task-live-withdraw',
+        message: '家长已撤回任务「临时加练」',
+      });
+    });
+
+    expect(await screen.findByTestId('today-page')).toBeInTheDocument();
+    expect(screen.getByText('家长已撤回任务「临时加练」')).toBeInTheDocument();
+    await waitFor(() => {
+      expect(mockReleaseWakeLock).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it('SubmitCheckinModal supports multi-photo/screenshot upload, caps at 6 with warning, removes individual photo cleanly, and submits imageUrls', async () => {
+    const task = makeTask({
+      id: 'task-multi',
+      title: '数学单元练习（多页）',
+      verificationType: 'quality_review',
+      focusMode: 'offscreen_timer',
+      timingSemantic: 'deliverable',
+      status: 'focusing',
+    });
+
+    vi.spyOn(api, 'getFocusStatus').mockResolvedValue(
+      makeFocusStatus({ task, elapsedSeconds: 180, canSubmit: true }),
+    );
+
+    let seq = 0;
+    const uploadSpy = vi.spyOn(api, 'uploadImage').mockImplementation(async () => {
+      seq += 1;
+      return { imageUrl: `/uploads/page-${seq}.jpg` };
+    });
+    const submitSpy = vi.spyOn(api, 'submitTask').mockResolvedValue(
+      makeSubmitResponse({
+        task: {
+          ...task,
+          status: 'submitted_precredited',
+          submittedImageUrl: '/uploads/page-1.jpg',
+          submittedImageUrls: [
+            '/uploads/page-1.jpg',
+            '/uploads/page-3.jpg',
+            '/uploads/page-4.jpg',
+            '/uploads/page-5.jpg',
+            '/uploads/page-6.jpg',
+          ],
+        },
+      }),
+    );
+
+    let blobCounter = 0;
+    const origCreateObjectUrl = URL.createObjectURL;
+    const origRevokeObjectUrl = URL.revokeObjectURL;
+    const createUrlSpy = vi.fn(() => `blob:preview-${++blobCounter}`);
+    const revokeUrlSpy = vi.fn();
+    URL.createObjectURL = createUrlSpy;
+    URL.revokeObjectURL = revokeUrlSpy;
+
+    try {
+      renderFocusPage('task-multi');
+      fireEvent.click(await screen.findByRole('button', { name: '写完了去拍照提交' }));
+
+      const dialog = screen.getByRole('dialog');
+      expect(dialog).toHaveTextContent('拍照 / 选择相册截图');
+
+      const fileInput = dialog.querySelector('input[type="file"]') as HTMLInputElement;
+      expect(fileInput).toBeTruthy();
+      expect(fileInput.multiple).toBe(true);
+
+      // Batch 1: select 4 images
+      const batch1 = [1, 2, 3, 4].map(
+        (n) => new File([`img-${n}`], `page-${n}.png`, { type: 'image/png' }),
+      );
+      fireEvent.change(fileInput, { target: { files: batch1 } });
+
+      await waitFor(() => {
+        expect(uploadSpy).toHaveBeenCalledTimes(4);
+      });
+      expect(screen.getByText(/4\s*\/\s*6/)).toBeInTheDocument();
+
+      // Batch 2: try to append 3 more -> only 2 accepted (total capped at 6) + warning shown
+      const batch2 = [5, 6, 7].map(
+        (n) => new File([`img-${n}`], `page-${n}.png`, { type: 'image/png' }),
+      );
+      fireEvent.change(fileInput, { target: { files: batch2 } });
+
+      await waitFor(() => {
+        expect(uploadSpy).toHaveBeenCalledTimes(6);
+      });
+      expect(within(dialog).getByRole('status')).toHaveTextContent(
+        '最多只能上传 6 张照片/截图，已自动保留前 6 张',
+      );
+      expect(screen.getByText(/6\s*\/\s*6/)).toBeInTheDocument();
+
+      // Remove the 2nd image -> blob URL revoked, count drops to 5
+      const removeButtons = screen.getAllByRole('button', { name: /移除第 \d+ 张图片/ });
+      expect(removeButtons).toHaveLength(6);
+      fireEvent.click(removeButtons[1]!);
+
+      expect(revokeUrlSpy).toHaveBeenCalledWith('blob:preview-2');
+      expect(screen.getByText(/5\s*\/\s*6/)).toBeInTheDocument();
+
+      // Submit sends remaining 5 imageUrls in order
+      const submitBtn = screen.getByRole('button', { name: '提交打卡领拼豆' });
+      expect(submitBtn).toBeEnabled();
+      fireEvent.click(submitBtn);
+
+      await waitFor(() => {
+        expect(submitSpy).toHaveBeenCalledWith('task-multi', {
+          imageUrls: [
+            '/uploads/page-1.jpg',
+            '/uploads/page-3.jpg',
+            '/uploads/page-4.jpg',
+            '/uploads/page-5.jpg',
+            '/uploads/page-6.jpg',
+          ],
+        });
+      });
+      expect(createUrlSpy).toHaveBeenCalledTimes(6);
+    } finally {
+      URL.createObjectURL = origCreateObjectUrl;
+      URL.revokeObjectURL = origRevokeObjectUrl;
+    }
   });
 });

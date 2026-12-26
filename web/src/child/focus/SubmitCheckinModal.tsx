@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState, type ChangeEvent } from 'react';
 import { Link } from 'react-router-dom';
 import {
+  AlertCircle,
   Camera,
   CheckCircle2,
   ImagePlus,
@@ -14,6 +15,16 @@ import { api, type SubmitTaskResponse } from '../../lib/api';
 import { compressImage } from '../../lib/imageCompress';
 
 export type CheckinMode = 'standard' | 'resubmit' | 'screenshot';
+
+export const MAX_SUBMIT_IMAGES = 6;
+
+interface UploadImageItem {
+  localId: string;
+  previewUrl: string | null;
+  uploadedUrl: string | null;
+  uploading: boolean;
+  error: string | null;
+}
 
 export interface SubmitCheckinFormProps {
   task: TaskInstanceDTO;
@@ -42,15 +53,15 @@ function getSubmitLabel(mode: CheckinMode): string {
 
 function getPhotoHint(task: TaskInstanceDTO, mode: CheckinMode): string {
   if (mode === 'resubmit') {
-    return '请拍一张清晰的新照片替换原来的提交';
+    return `请拍照或从相册选择清晰的新图片替换原来的提交（最多 ${MAX_SUBMIT_IMAGES} 张）`;
   }
   if (task.verificationType === 'screen_time_screenshot' || mode === 'screenshot') {
-    return '请上传今日屏幕使用时间截图（必选）';
+    return `请从相册上传今日屏幕使用时间截图（必选，最多 ${MAX_SUBMIT_IMAGES} 张）`;
   }
   if (task.verificationType === 'quality_review') {
-    return '请拍下完成后的作业照片（必选）';
+    return `请拍下完成后的作业照片，或从相册选择截图（必选，最多 ${MAX_SUBMIT_IMAGES} 张）`;
   }
-  return '可以拍张打卡照，或者直接写一句话记录（二选一即可）';
+  return `可以拍照 / 选择相册截图（最多 ${MAX_SUBMIT_IMAGES} 张），或直接写一句话记录（二选一即可）`;
 }
 
 function canCreateObjectUrl(): boolean {
@@ -59,6 +70,12 @@ function canCreateObjectUrl(): boolean {
     typeof URL.createObjectURL === 'function' &&
     typeof URL.revokeObjectURL === 'function'
   );
+}
+
+function safeRevokeObjectUrl(url: string | null): void {
+  if (url && url.startsWith('blob:') && canCreateObjectUrl()) {
+    URL.revokeObjectURL(url);
+  }
 }
 
 const CELEBRATION_DOTS = [
@@ -77,105 +94,141 @@ export function SubmitCheckinForm({
   const fileInputId = useId();
   const noteInputId = useId();
 
-  const [uploadedImageUrl, setUploadedImageUrl] = useState<string | null>(null);
-  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [items, setItems] = useState<UploadImageItem[]>([]);
   const [note, setNote] = useState('');
-  const [uploading, setUploading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [limitWarning, setLimitWarning] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<SubmitTaskResponse | null>(null);
 
-  const previewUrlRef = useRef<string | null>(null);
+  const itemsRef = useRef<UploadImageItem[]>([]);
+  const mountedRef = useRef(true);
   const submittingRef = useRef(false);
-  const uploadSeqRef = useRef(0);
+  const localIdSeqRef = useRef(0);
 
-  const revokePreview = () => {
-    if (previewUrlRef.current && canCreateObjectUrl()) {
-      URL.revokeObjectURL(previewUrlRef.current);
+  const updateItems = (updater: (prev: UploadImageItem[]) => UploadImageItem[]) => {
+    const next = updater(itemsRef.current);
+    itemsRef.current = next;
+    if (mountedRef.current) {
+      setItems(next);
     }
-    previewUrlRef.current = null;
   };
 
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
-      revokePreview();
+      mountedRef.current = false;
+      for (const item of itemsRef.current) {
+        safeRevokeObjectUrl(item.previewUrl);
+      }
+      itemsRef.current = [];
     };
   }, []);
 
+  const uploadedUrls = items
+    .filter((item) => Boolean(item.uploadedUrl) && !item.uploading && !item.error)
+    .map((item) => item.uploadedUrl!);
+  const hasUploading = items.some((item) => item.uploading);
+  const hasFailed = items.some((item) => Boolean(item.error));
   const requiresPhoto =
     task.verificationType === 'quality_review' ||
     task.verificationType === 'screen_time_screenshot';
   const trimmedNote = note.trim();
   const hasValidPayload = requiresPhoto
-    ? Boolean(uploadedImageUrl)
-    : Boolean(uploadedImageUrl || trimmedNote);
-  const canSubmitNow = hasValidPayload && !uploading && !submitting;
+    ? uploadedUrls.length > 0
+    : uploadedUrls.length > 0 || Boolean(trimmedNote);
+  const canSubmitNow = hasValidPayload && !hasUploading && !hasFailed && !submitting;
 
-  const handleFileChange = async (event: ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
+  const handleFileChange = (event: ChangeEvent<HTMLInputElement>) => {
+    const selected = Array.from(event.target.files ?? []);
     // 清空 value 以支持重选同一张图片
     event.target.value = '';
-    if (!file) {
+    if (selected.length === 0) {
       return;
     }
 
-    const seq = uploadSeqRef.current + 1;
-    uploadSeqRef.current = seq;
     setError(null);
-    setUploading(true);
-    setUploadedImageUrl(null);
-    revokePreview();
-
-    if (canCreateObjectUrl()) {
-      const nextPreview = URL.createObjectURL(file);
-      previewUrlRef.current = nextPreview;
-      setPreviewUrl(nextPreview);
-    } else {
-      setPreviewUrl(null);
+    const remainingSlots = Math.max(0, MAX_SUBMIT_IMAGES - itemsRef.current.length);
+    if (remainingSlots === 0) {
+      setLimitWarning(`最多只能上传 ${MAX_SUBMIT_IMAGES} 张照片/截图，请先移除不需要的图片`);
+      return;
     }
 
-    try {
-      const compressed = await compressImage(file);
-      const res = await api.uploadImage(compressed, file.name || 'photo.jpg');
-      if (uploadSeqRef.current !== seq) {
-        return;
-      }
-      setUploadedImageUrl(res.imageUrl);
-    } catch (err) {
-      if (uploadSeqRef.current !== seq) {
-        return;
-      }
-      revokePreview();
-      setPreviewUrl(null);
-      setUploadedImageUrl(null);
-      setError(err instanceof Error ? err.message : '照片上传失败，请重新选择试试。');
-    } finally {
-      if (uploadSeqRef.current === seq) {
-        setUploading(false);
-      }
+    let accepted = selected;
+    if (selected.length > remainingSlots) {
+      accepted = selected.slice(0, remainingSlots);
+      setLimitWarning(
+        `最多只能上传 ${MAX_SUBMIT_IMAGES} 张照片/截图，已自动保留前 ${MAX_SUBMIT_IMAGES} 张`,
+      );
+    } else {
+      setLimitWarning(null);
+    }
+
+    const newEntries: Array<{ file: File; item: UploadImageItem }> = accepted.map((file) => {
+      localIdSeqRef.current += 1;
+      const localId = `img-${localIdSeqRef.current}`;
+      const previewUrl = canCreateObjectUrl() ? URL.createObjectURL(file) : null;
+      return {
+        file,
+        item: {
+          localId,
+          previewUrl,
+          uploadedUrl: null,
+          uploading: true,
+          error: null,
+        },
+      };
+    });
+
+    updateItems((prev) => [...prev, ...newEntries.map((entry) => entry.item)]);
+
+    for (const { file, item } of newEntries) {
+      void (async () => {
+        try {
+          const compressed = await compressImage(file);
+          const res = await api.uploadImage(compressed, file.name || 'photo.jpg');
+          updateItems((prev) =>
+            prev.map((curr) =>
+              curr.localId === item.localId
+                ? { ...curr, uploadedUrl: res.imageUrl, uploading: false, error: null }
+                : curr,
+            ),
+          );
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : '上传失败，请移除后重试';
+          updateItems((prev) =>
+            prev.map((curr) =>
+              curr.localId === item.localId
+                ? { ...curr, uploading: false, error: msg }
+                : curr,
+            ),
+          );
+        }
+      })();
     }
   };
 
-  const handleRemovePhoto = () => {
-    uploadSeqRef.current += 1;
-    revokePreview();
-    setPreviewUrl(null);
-    setUploadedImageUrl(null);
-    setUploading(false);
+  const handleRemovePhoto = (localId: string) => {
+    const target = itemsRef.current.find((item) => item.localId === localId);
+    if (target) {
+      safeRevokeObjectUrl(target.previewUrl);
+    }
+    updateItems((prev) => prev.filter((item) => item.localId !== localId));
+    setLimitWarning(null);
     setError(null);
   };
 
   const handleSubmit = async () => {
-    if (submittingRef.current || uploading) {
+    if (submittingRef.current || hasUploading || hasFailed) {
       return;
     }
     if (!hasValidPayload) {
       if (task.verificationType === 'screen_time_screenshot') {
         setError('请上传屏幕使用时间截图');
       } else if (task.verificationType === 'quality_review') {
-        setError('请先上传作业完成照片');
+        setError('请先上传作业完成照片或截图');
       } else {
-        setError('请上传打卡照片或填写一句记录');
+        setError('请上传照片/截图或填写一句记录');
       }
       return;
     }
@@ -185,9 +238,9 @@ export function SubmitCheckinForm({
     setError(null);
 
     try {
-      const payload: { imageUrl?: string; note?: string } = {};
-      if (uploadedImageUrl) {
-        payload.imageUrl = uploadedImageUrl;
+      const payload: { imageUrls?: string[]; note?: string } = {};
+      if (uploadedUrls.length > 0) {
+        payload.imageUrls = uploadedUrls;
       }
       if (trimmedNote) {
         payload.note = trimmedNote;
@@ -285,58 +338,87 @@ export function SubmitCheckinForm({
     );
   }
 
-  const displayPreview = previewUrl ?? uploadedImageUrl;
-
   return (
     <div className="space-y-4">
-      <div className="space-y-2">
-        <p className="text-xs leading-relaxed text-ink-muted">{getPhotoHint(task, mode)}</p>
+      <div className="space-y-2.5">
+        <div className="flex items-center justify-between gap-2">
+          <p className="text-xs leading-relaxed text-ink-muted">{getPhotoHint(task, mode)}</p>
+          <span className="shrink-0 rounded-full bg-cream-deep px-2.5 py-0.5 text-xs font-medium tabular-nums text-ink-muted">
+            {items.length} / {MAX_SUBMIT_IMAGES}
+          </span>
+        </div>
 
         <input
           id={fileInputId}
           type="file"
           accept="image/*"
-          onChange={(e) => void handleFileChange(e)}
+          multiple
+          onChange={handleFileChange}
           className="sr-only"
         />
 
-        {displayPreview ? (
-          <div className="overflow-hidden rounded-2xl border border-line bg-cream/60">
-            <div className="relative aspect-[4/3] w-full overflow-hidden bg-cream-deep">
-              <img
-                src={displayPreview}
-                alt="已选照片预览"
-                className="h-full w-full object-contain"
-              />
-              {uploading ? (
-                <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-ink/45 text-paper">
-                  <Loader2 className="h-6 w-6 animate-spin" />
-                  <span className="text-xs font-medium">正在压缩并上传照片...</span>
+        {items.length > 0 ? (
+          <div className="grid grid-cols-3 gap-2.5">
+            {items.map((item, idx) => {
+              const displaySrc = item.previewUrl ?? item.uploadedUrl;
+              return (
+                <div
+                  key={item.localId}
+                  className="group relative aspect-square overflow-hidden rounded-2xl border border-line bg-cream-deep"
+                >
+                  {displaySrc ? (
+                    <img
+                      src={displaySrc}
+                      alt={`已选图片 ${idx + 1}`}
+                      className="h-full w-full object-cover"
+                    />
+                  ) : (
+                    <div className="flex h-full w-full items-center justify-center text-xs text-ink-muted">
+                      图片 {idx + 1}
+                    </div>
+                  )}
+
+                  {item.uploading ? (
+                    <div className="absolute inset-0 flex flex-col items-center justify-center gap-1 bg-ink/50 text-paper">
+                      <Loader2 className="h-5 w-5 animate-spin" />
+                      <span className="text-[11px]">上传中</span>
+                    </div>
+                  ) : null}
+
+                  {item.error ? (
+                    <div className="absolute inset-0 flex flex-col items-center justify-center gap-1 bg-ink/70 p-2 text-center text-paper">
+                      <AlertCircle className="h-4 w-4 text-blush" />
+                      <span className="text-[11px] leading-tight">上传失败</span>
+                    </div>
+                  ) : null}
+
+                  <button
+                    type="button"
+                    aria-label={`移除第 ${idx + 1} 张图片`}
+                    onClick={() => handleRemovePhoto(item.localId)}
+                    className="absolute top-1.5 right-1.5 inline-flex h-7 w-7 items-center justify-center rounded-full bg-ink/70 text-paper shadow transition hover:bg-ink"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
                 </div>
-              ) : null}
-            </div>
-            <div className="flex items-center justify-between gap-2 px-3 py-2">
+              );
+            })}
+
+            {items.length < MAX_SUBMIT_IMAGES ? (
               <label
                 htmlFor={fileInputId}
-                className="inline-flex min-h-[44px] cursor-pointer items-center gap-1.5 rounded-full px-3 text-xs font-medium text-ink transition hover:bg-cream-deep"
+                className="flex aspect-square cursor-pointer flex-col items-center justify-center gap-1.5 rounded-2xl border-2 border-dashed border-line bg-cream/70 p-2 text-center transition hover:border-blush-deep hover:bg-blush/20"
               >
-                <Camera className="h-4 w-4 text-ink-muted" />
-                <span>重新选择</span>
+                <ImagePlus className="h-5 w-5 text-ink-muted" />
+                <span className="text-xs font-medium text-ink">继续添加</span>
+                <span className="text-[11px] text-ink-muted">拍照/截图</span>
               </label>
-              <button
-                type="button"
-                onClick={handleRemovePhoto}
-                className="inline-flex min-h-[44px] items-center gap-1 rounded-full px-3 text-xs text-ink-muted transition hover:bg-blush/35 hover:text-ink"
-              >
-                <Trash2 className="h-3.5 w-3.5" />
-                <span>移除</span>
-              </button>
-            </div>
+            ) : null}
           </div>
         ) : (
           <label
             htmlFor={fileInputId}
-            className="flex min-h-[120px] cursor-pointer flex-col items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-line bg-cream/70 px-4 py-6 text-center transition hover:border-blush-deep hover:bg-blush/20"
+            className="flex min-h-[124px] cursor-pointer flex-col items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-line bg-cream/70 px-4 py-6 text-center transition hover:border-blush-deep hover:bg-blush/20"
           >
             <span className="inline-flex h-11 w-11 items-center justify-center rounded-full bg-blush/65 text-ink">
               {mode === 'screenshot' ? (
@@ -345,12 +427,30 @@ export function SubmitCheckinForm({
                 <Camera className="h-5 w-5" />
               )}
             </span>
-            <span className="text-sm font-semibold text-ink">
-              {mode === 'screenshot' ? '点击选择屏幕截图' : '拍照或选择照片'}
+            <span className="text-sm font-semibold text-ink">拍照 / 选择相册截图</span>
+            <span className="text-xs text-ink-muted">
+              iPad 点击后可选「拍照」或「照片图库」上传截图，支持多选（最多 {MAX_SUBMIT_IMAGES} 张）
             </span>
-            <span className="text-xs text-ink-muted">会自动压缩到合适大小，上传更快</span>
           </label>
         )}
+
+        {limitWarning ? (
+          <p
+            role="status"
+            className="rounded-xl border border-amber-soft-deep/50 bg-amber-soft/45 px-3 py-2 text-xs text-ink"
+          >
+            {limitWarning}
+          </p>
+        ) : null}
+
+        {hasFailed ? (
+          <p
+            role="alert"
+            className="rounded-xl border border-blush-deep bg-blush/35 px-3 py-2 text-xs text-ink"
+          >
+            有图片上传失败，请移除失败的图片或重新选择后再提交。
+          </p>
+        ) : null}
       </div>
 
       <div className="space-y-1.5">

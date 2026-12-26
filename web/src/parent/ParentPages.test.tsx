@@ -76,6 +76,7 @@ function makeTask(overrides: Partial<TaskInstanceDTO> = {}): TaskInstanceDTO {
     bufferUsed: false,
     bufferExpiresAt: null,
     submittedImageUrl: null,
+    submittedImageUrls: [],
     submittedNote: null,
     submittedAt: null,
     approvedAt: null,

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Link, useParams } from 'react-router-dom';
+import { Link, useNavigate, useParams } from 'react-router-dom';
 import {
   AlertCircle,
   ArrowLeft,
@@ -21,6 +21,7 @@ import {
   computeLiveRareBeadDecay,
   formatShanghaiHhmm,
 } from '../childTime';
+import { useChildRealtime } from '../ChildLayout';
 import { SubmitCheckinForm, SubmitCheckinModal } from './SubmitCheckinModal';
 import { useFocusGuard } from './useFocusGuard';
 
@@ -42,6 +43,8 @@ interface TimerAnchor {
 
 export function FocusModePage() {
   const { taskId = '' } = useParams();
+  const navigate = useNavigate();
+  const { subscribeRealtimeEvent } = useChildRealtime();
 
   const [focusStatus, setFocusStatus] = useState<FocusStatusResponse | null>(null);
   const [timerAnchor, setTimerAnchor] = useState<TimerAnchor>({
@@ -121,6 +124,22 @@ export function FocusModePage() {
     task !== null &&
     task.verificationType !== 'screen_time_screenshot' &&
     (task.status === 'focusing' || task.status === 'focus_paused');
+
+  // 家长强制停止或撤回当前任务时，立刻关闭弹窗并返回今日计划（卸载后自动释放 Wake Lock）
+  useEffect(() => {
+    if (!taskId) {
+      return;
+    }
+    return subscribeRealtimeEvent((event) => {
+      if (
+        (event.type === 'task_force_stopped' || event.type === 'task_withdrawn') &&
+        event.taskId === taskId
+      ) {
+        setSubmitModalOpen(false);
+        navigate('/child', { replace: true });
+      }
+    });
+  }, [taskId, subscribeRealtimeEvent, navigate]);
 
   // 正在倒计时且未打开拍照提交弹窗时，启用防离开守卫（避免拍照调用系统相机时误判离开）
   useFocusGuard({
@@ -455,7 +474,7 @@ export function FocusModePage() {
               ) : (
                 <p className="flex items-center justify-center gap-2">
                   <Lock className="h-4 w-4 shrink-0 text-[#f6e3bf]" />
-                  <span>可锁屏放下 iPad 去锻炼，时间照常走</span>
+                  <span>可切去其他 App 完成或锁屏锻炼，时间照常走，完成后切回本页上传照片/截图即可</span>
                 </p>
               )}
             </div>
@@ -523,7 +542,7 @@ export function FocusModePage() {
             {isOffscreen ? (
               <span className="inline-flex items-center gap-1.5 rounded-full border border-[#d3e7df]/35 bg-[#d3e7df]/15 px-3.5 py-1.5 text-xs font-medium text-[#d3e7df]">
                 <Lock className="h-3.5 w-3.5" />
-                <span>可锁屏放下 iPad 去锻炼，时间照常走</span>
+                <span>可切去其他 App 完成或锁屏锻炼，时间照常走，完成后切回本页上传照片/截图即可</span>
               </span>
             ) : (
               <span className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-white/5 px-3.5 py-1.5 text-xs text-[#dfd8ee]">

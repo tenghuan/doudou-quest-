@@ -29,6 +29,7 @@ export interface ChildRealtimeContextValue {
   overdueTaskIds: ReadonlySet<string>;
   overdueTasks: ReadonlyMap<string, string | null>;
   clearOverdueTask: (taskId: string) => void;
+  subscribeRealtimeEvent: (listener: (event: RealtimeEvent) => void) => () => void;
 }
 
 const DEFAULT_CONTEXT: ChildRealtimeContextValue = {
@@ -36,6 +37,7 @@ const DEFAULT_CONTEXT: ChildRealtimeContextValue = {
   overdueTaskIds: new Set<string>(),
   overdueTasks: new Map<string, string | null>(),
   clearOverdueTask: () => {},
+  subscribeRealtimeEvent: () => () => {},
 };
 
 const ChildRealtimeContext = createContext<ChildRealtimeContextValue>(DEFAULT_CONTEXT);
@@ -66,6 +68,8 @@ const REFRESH_EVENT_TYPES = new Set<RealtimeEventType>([
   'task_submitted',
   'task_approved',
   'task_rework_required',
+  'task_withdrawn',
+  'task_force_stopped',
   'wish_updated',
   'parent_praise',
   'parent_nudge',
@@ -76,6 +80,8 @@ const CLEAR_OVERDUE_EVENT_TYPES = new Set<RealtimeEventType>([
   'task_submitted',
   'task_approved',
   'task_rework_required',
+  'task_withdrawn',
+  'task_force_stopped',
 ]);
 
 const TOAST_TTL_MS = 6000;
@@ -134,6 +140,20 @@ function buildToast(event: RealtimeEvent): ToastItem | null {
         tone: 'rework',
         title: '需要补充小细节',
         message: event.message?.trim() || '家长留了小提示，去「待补充」看看吧。',
+      };
+    case 'task_withdrawn':
+      return {
+        id,
+        tone: 'nudge',
+        title: '任务已撤回',
+        message: event.message?.trim() || '家长已撤回这项任务，去看看其他安排吧～',
+      };
+    case 'task_force_stopped':
+      return {
+        id,
+        tone: 'nudge',
+        title: '家长已停止当前专注',
+        message: event.message?.trim() || '家长已停止本次专注，稍后可重新开始',
       };
     default:
       return null;
@@ -285,6 +305,14 @@ export function ChildLayout({ children }: ChildLayoutProps) {
   const [overdueTasks, setOverdueTasks] = useState<Map<string, string | null>>(() => new Map());
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const toastTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
+  const eventListenersRef = useRef<Set<(event: RealtimeEvent) => void>>(new Set());
+
+  const subscribeRealtimeEvent = useCallback((listener: (event: RealtimeEvent) => void) => {
+    eventListenersRef.current.add(listener);
+    return () => {
+      eventListenersRef.current.delete(listener);
+    };
+  }, []);
 
   const clearOverdueTask = useCallback((taskId: string) => {
     setOverdueTasks((prev) => {
@@ -384,6 +412,10 @@ export function ChildLayout({ children }: ChildLayoutProps) {
       if (toast) {
         pushToast(toast);
       }
+
+      eventListenersRef.current.forEach((listener) => {
+        listener(event);
+      });
     });
 
     return () => {
@@ -400,8 +432,14 @@ export function ChildLayout({ children }: ChildLayoutProps) {
   );
 
   const contextValue = useMemo<ChildRealtimeContextValue>(
-    () => ({ refreshTick, overdueTaskIds, overdueTasks, clearOverdueTask }),
-    [refreshTick, overdueTaskIds, overdueTasks, clearOverdueTask],
+    () => ({
+      refreshTick,
+      overdueTaskIds,
+      overdueTasks,
+      clearOverdueTask,
+      subscribeRealtimeEvent,
+    }),
+    [refreshTick, overdueTaskIds, overdueTasks, clearOverdueTask, subscribeRealtimeEvent],
   );
 
   return (

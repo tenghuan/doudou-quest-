@@ -12,8 +12,8 @@ export const VERIFICATION_LABELS: Record<VerificationType, string> = {
 };
 
 export const FOCUS_MODE_LABELS: Record<FocusMode, string> = {
-  desktop_companion: '桌前陪伴',
-  offscreen_timer: '离屏计时',
+  desktop_companion: '防切出（纸质作业/阅读）',
+  offscreen_timer: '允许切后台/离屏（iPad内App/运动）',
 };
 
 const shanghaiHhmmFormatter = new Intl.DateTimeFormat('en-GB', {

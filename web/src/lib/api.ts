@@ -5,6 +5,7 @@ import type {
   FocusSessionDTO,
   LiveStatusDTO,
   PlacedCellDTO,
+  TaskConflictDTO,
   TaskInstanceDTO,
   TaskTemplateDTO,
   TimingSemantic,
@@ -146,6 +147,7 @@ export interface CreateAdhocTaskPayload {
   latestDeadlineAt?: string;
   latestDeadlineHhmm?: string;
   sortOrder?: number;
+  allowConflict?: boolean;
 }
 
 export interface ParentLoginResponse {
@@ -195,11 +197,20 @@ export function clearParentToken(): void {
 
 export class ApiError extends Error {
   readonly status: number;
+  readonly code?: string;
+  readonly conflicts?: TaskConflictDTO[];
 
-  constructor(status: number, message: string) {
+  constructor(
+    status: number,
+    message: string,
+    code?: string,
+    conflicts?: TaskConflictDTO[],
+  ) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
+    this.code = code;
+    this.conflicts = conflicts;
   }
 }
 
@@ -223,15 +234,27 @@ async function requestJson<T>(
 
   if (!res.ok) {
     let message = `请求失败（${res.status}）`;
+    let code: string | undefined;
+    let conflicts: TaskConflictDTO[] | undefined;
     try {
-      const errBody = (await res.json()) as { error?: unknown };
+      const errBody = (await res.json()) as {
+        error?: unknown;
+        code?: unknown;
+        conflicts?: unknown;
+      };
       if (typeof errBody.error === 'string' && errBody.error.trim()) {
         message = errBody.error;
+      }
+      if (typeof errBody.code === 'string' && errBody.code.trim()) {
+        code = errBody.code;
+      }
+      if (Array.isArray(errBody.conflicts)) {
+        conflicts = errBody.conflicts as TaskConflictDTO[];
       }
     } catch {
       // ignore non-JSON error body
     }
-    throw new ApiError(res.status, message);
+    throw new ApiError(res.status, message, code, conflicts);
   }
 
   return (await res.json()) as T;
@@ -293,7 +316,10 @@ export const api = {
     requestJson<FocusStatusResponse>(`/api/tasks/${encodeURIComponent(taskId)}/focus/resume`, {
       method: 'POST',
     }),
-  submitTask: (taskId: string, payload: { note?: string; imageUrl?: string }) =>
+  submitTask: (
+    taskId: string,
+    payload: { note?: string; imageUrl?: string; imageUrls?: string[] },
+  ) =>
     requestJson<SubmitTaskResponse>(`/api/tasks/${encodeURIComponent(taskId)}/submit`, {
       method: 'POST',
       body: JSON.stringify(payload),
@@ -386,6 +412,18 @@ export const api = {
     requestJson<TaskInstanceDTO>(
       `/api/tasks/${encodeURIComponent(taskId)}/parent-reschedule`,
       { method: 'PATCH', body: JSON.stringify(payload) },
+      token,
+    ),
+  withdrawTask: (token: string, taskId: string) =>
+    requestJson<{ withdrawn: true; id: string; title: string }>(
+      `/api/tasks/${encodeURIComponent(taskId)}`,
+      { method: 'DELETE' },
+      token,
+    ),
+  forceStopTask: (token: string, taskId: string) =>
+    requestJson<TaskInstanceDTO>(
+      `/api/tasks/${encodeURIComponent(taskId)}/force-stop`,
+      { method: 'POST' },
       token,
     ),
 
