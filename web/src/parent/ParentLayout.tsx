@@ -57,6 +57,8 @@ const REFRESH_EVENT_TYPES = new Set<RealtimeEventType>([
   'task_submitted',
   'task_approved',
   'task_rework_required',
+  'task_withdrawn',
+  'task_force_stopped',
   'wish_created',
   'wish_updated',
   'wish_redeem_requested',

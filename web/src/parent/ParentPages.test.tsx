@@ -951,4 +951,249 @@ describe('Parent UI workflows', () => {
       expect(screen.queryByTestId('review-card-t-yesterday-review')).not.toBeInTheDocument();
     });
   });
+
+  it('TaskManagePage displays SCHEDULE_CONFLICT warning with conflicting items and retries with allowConflict=true', async () => {
+    window.localStorage.setItem(PARENT_TOKEN_STORAGE_KEY, 'tok-parent');
+    vi.spyOn(api, 'checkParentAuth').mockResolvedValue({ ok: true, deviceLabel: '家长小米手机' });
+    vi.spyOn(api, 'listTemplates').mockResolvedValue([]);
+
+    const conflicts = [
+      {
+        id: 't-existing',
+        title: '英语听力 15 分钟',
+        plannedStartAt: '2026-12-25T17:00:00+08:00',
+        estimatedMinutes: 30,
+      },
+    ];
+
+    const createAdhocSpy = vi
+      .spyOn(api, 'createAdhocTask')
+      .mockRejectedValueOnce(
+        new ApiError(
+          409,
+          '该时间段与已有任务时间重叠，请确认是否仍要发布',
+          'SCHEDULE_CONFLICT',
+          conflicts,
+        ),
+      )
+      .mockResolvedValueOnce(makeTask({ id: 'adhoc-override', title: '口算练习 2 页' }));
+
+    renderParentApp('/parent/tasks');
+
+    fireEvent.click(await screen.findByRole('button', { name: /\+ 派发任务/ }));
+    const dialog = screen.getByRole('dialog', { name: '派发任务' });
+
+    // Focus mode options use clear background-app semantics
+    const focusSelect = within(dialog).getByLabelText('专注模式');
+    expect(focusSelect).toHaveTextContent('防切出（纸质作业/阅读）');
+    expect(focusSelect).toHaveTextContent('允许切后台/离屏（iPad内App/运动）');
+
+    fireEvent.change(within(dialog).getByLabelText('任务标题'), {
+      target: { value: '口算练习 2 页' },
+    });
+    fireEvent.change(within(dialog).getByLabelText(/开始时间/), {
+      target: { value: '17:15' },
+    });
+    fireEvent.change(within(dialog).getByLabelText('最晚截止时间'), {
+      target: { value: '20:30' },
+    });
+    fireEvent.click(within(dialog).getByRole('button', { name: '确认派发' }));
+
+    // Conflict warning renders conflicting task title and Shanghai time range
+    expect(await within(dialog).findByText('英语听力 15 分钟')).toBeInTheDocument();
+    expect(within(dialog).getByText(/17:00\s*-\s*17:30/)).toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: '回去改时间' })).toBeInTheDocument();
+
+    // Clicking "忽略冲突，仍要发布" retries with allowConflict: true
+    fireEvent.click(within(dialog).getByRole('button', { name: '忽略冲突，仍要发布' }));
+
+    await waitFor(() => {
+      expect(createAdhocSpy).toHaveBeenCalledTimes(2);
+    });
+    expect(createAdhocSpy).toHaveBeenLastCalledWith(
+      'tok-parent',
+      expect.objectContaining({
+        title: '口算练习 2 页',
+        plannedStartHhmm: '17:15',
+        latestDeadlineHhmm: '20:30',
+        allowConflict: true,
+      }),
+    );
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog', { name: '派发任务' })).not.toBeInTheDocument();
+    });
+  });
+
+  it('LiveDashboardPage supports force-stop (return to pending or withdraw) on active tasks and withdraw on pending tasks', async () => {
+    window.localStorage.setItem(PARENT_TOKEN_STORAGE_KEY, 'tok-parent');
+    vi.spyOn(api, 'checkParentAuth').mockResolvedValue({ ok: true, deviceLabel: '家长小米手机' });
+
+    const focusingTask = makeTask({
+      id: 't-active',
+      title: '数学专注练习',
+      status: 'focusing',
+      sortOrder: 0,
+    });
+    const pendingTask = makeTask({
+      id: 't-pending-withdraw',
+      title: '临时加练口算',
+      status: 'pending',
+      sortOrder: 1,
+    });
+    const completedTask = makeTask({
+      id: 't-done-locked',
+      title: '已完成晨读',
+      status: 'completed',
+      sortOrder: 2,
+    });
+
+    let currentTasks: TaskInstanceDTO[] = [focusingTask, pendingTask, completedTask];
+    vi.spyOn(api, 'getLiveStatus').mockImplementation(async () => {
+      const active = currentTasks.find((t) => t.status === 'focusing') ?? null;
+      return makeLiveStatus({
+        state: active ? 'focusing' : 'idle',
+        activeTask: active,
+        elapsedSeconds: active ? 300 : 0,
+      });
+    });
+    vi.spyOn(api, 'getTodayTasks').mockImplementation(async () => ({
+      date: '2026-12-25',
+      tasks: currentTasks,
+      reworkTasks: [],
+    }));
+
+    const forceStopSpy = vi.spyOn(api, 'forceStopTask').mockImplementation(async (_tok, id) => {
+      const updated = { ...focusingTask, id, status: 'pending' as const };
+      currentTasks = currentTasks.map((t) => (t.id === id ? updated : t));
+      return updated;
+    });
+    const withdrawSpy = vi.spyOn(api, 'withdrawTask').mockImplementation(async (_tok, id) => {
+      const found = currentTasks.find((t) => t.id === id);
+      currentTasks = currentTasks.filter((t) => t.id !== id);
+      return { withdrawn: true, id, title: found?.title ?? '' };
+    });
+
+    renderParentApp('/parent');
+
+    // Completed task must NOT offer force-stop or withdraw
+    const doneCard = await screen.findByTestId('parent-task-t-done-locked');
+    expect(within(doneCard).queryByRole('button', { name: '强制停止' })).not.toBeInTheDocument();
+    expect(within(doneCard).queryByRole('button', { name: '撤回' })).not.toBeInTheDocument();
+
+    // Active task card offers "强制停止" -> modal with 2 actions -> choose "停止专注，退回待开始"
+    const activeCard = screen.getByTestId('parent-task-t-active');
+    fireEvent.click(within(activeCard).getByRole('button', { name: '强制停止' }));
+
+    const stopDialog = screen.getByRole('dialog', { name: '强制停止当前任务' });
+    fireEvent.click(within(stopDialog).getByRole('button', { name: '停止专注，退回待开始' }));
+    await waitFor(() => {
+      expect(forceStopSpy).toHaveBeenCalledWith('tok-parent', 't-active');
+    });
+
+    // Simulate child starting focusing again -> open force-stop from top status card and choose "停止并撤回任务"
+    currentTasks = currentTasks.map((t) =>
+      t.id === 't-active' ? { ...t, status: 'focusing' } : t,
+    );
+    act(() => {
+      emitWsEvent({
+        type: 'state_snapshot',
+        timestamp: '2026-12-25T16:46:00+08:00',
+        payload: makeLiveStatus({
+          state: 'focusing',
+          activeTask: focusingTask,
+          elapsedSeconds: 30,
+        }) as unknown as Record<string, unknown>,
+      });
+    });
+
+    const forceStopButtons = await screen.findAllByRole('button', { name: '强制停止' });
+    fireEvent.click(forceStopButtons[0]!);
+    const stopDialog2 = screen.getByRole('dialog', { name: '强制停止当前任务' });
+    fireEvent.click(within(stopDialog2).getByRole('button', { name: '停止并撤回任务' }));
+    await waitFor(() => {
+      expect(withdrawSpy).toHaveBeenCalledWith('tok-parent', 't-active');
+    });
+    await waitFor(() => {
+      expect(screen.queryByTestId('parent-task-t-active')).not.toBeInTheDocument();
+    });
+
+    // Pending task offers "撤回" -> confirms and calls api.withdrawTask
+    const pendingCard = screen.getByTestId('parent-task-t-pending-withdraw');
+    fireEvent.click(within(pendingCard).getByRole('button', { name: '撤回' }));
+    const withdrawDialog = screen.getByRole('dialog', { name: '确认撤回任务' });
+    fireEvent.click(within(withdrawDialog).getByRole('button', { name: '确认撤回' }));
+
+    await waitFor(() => {
+      expect(withdrawSpy).toHaveBeenCalledWith('tok-parent', 't-pending-withdraw');
+    });
+    await waitFor(() => {
+      expect(screen.queryByTestId('parent-task-t-pending-withdraw')).not.toBeInTheDocument();
+    });
+  });
+
+  it('ReviewQueuePage renders multi-photo thumbnail grid (共 3 张) and paginates PhotoLightbox cleanly with buttons and arrow keys', async () => {
+    window.localStorage.setItem(PARENT_TOKEN_STORAGE_KEY, 'tok-parent');
+    vi.spyOn(api, 'checkParentAuth').mockResolvedValue({ ok: true, deviceLabel: '家长小米手机' });
+
+    const multiTask = makeTask({
+      id: 't-multi-photo',
+      title: '语文单元卷（3 页）',
+      verificationType: 'quality_review',
+      status: 'submitted_precredited',
+      submittedImageUrl: '/uploads/p1.jpg',
+      submittedImageUrls: ['/uploads/p1.jpg', '/uploads/p2.jpg', '/uploads/p3.jpg'],
+      submittedAt: '2026-12-25T16:35:00+08:00',
+    });
+
+    vi.spyOn(api, 'getTodayTasks').mockResolvedValue({
+      date: '2026-12-25',
+      tasks: [multiTask],
+      reworkTasks: [],
+    });
+    vi.spyOn(api, 'getPendingReviewTasks').mockResolvedValue({
+      tasks: [multiTask],
+    });
+
+    renderParentApp('/parent/review');
+
+    const card = await screen.findByTestId('review-card-t-multi-photo');
+    expect(within(card).getByText('共 3 张')).toBeInTheDocument();
+
+    const thumbButtons = within(card).getAllByRole('button', {
+      name: /放大查看 语文单元卷（3 页） 第 \d+ 张照片/,
+    });
+    expect(thumbButtons).toHaveLength(3);
+
+    // Click 1st thumbnail -> opens at 1 / 3
+    fireEvent.click(thumbButtons[0]!);
+    const lightbox = screen.getByRole('dialog', { name: '照片放大查看' });
+    expect(within(lightbox).getByText('1 / 3')).toBeInTheDocument();
+    expect(within(lightbox).getByRole('img')).toHaveAttribute('src', '/uploads/p1.jpg');
+
+    const prevBtn = within(lightbox).getByRole('button', { name: '上一张' });
+    const nextBtn = within(lightbox).getByRole('button', { name: '下一张' });
+    expect(prevBtn).toBeDisabled();
+    expect(nextBtn).toBeEnabled();
+
+    // Next button -> 2 / 3
+    fireEvent.click(nextBtn);
+    expect(within(lightbox).getByText('2 / 3')).toBeInTheDocument();
+    expect(within(lightbox).getByRole('img')).toHaveAttribute('src', '/uploads/p2.jpg');
+    expect(prevBtn).toBeEnabled();
+
+    // Keyboard ArrowRight -> 3 / 3, extra ArrowRight stays clamped at 3 / 3 (no crash)
+    fireEvent.keyDown(window, { key: 'ArrowRight' });
+    expect(within(lightbox).getByText('3 / 3')).toBeInTheDocument();
+    expect(within(lightbox).getByRole('img')).toHaveAttribute('src', '/uploads/p3.jpg');
+    expect(nextBtn).toBeDisabled();
+
+    fireEvent.keyDown(window, { key: 'ArrowRight' });
+    expect(within(lightbox).getByText('3 / 3')).toBeInTheDocument();
+    expect(within(lightbox).getByRole('img')).toHaveAttribute('src', '/uploads/p3.jpg');
+
+    // Keyboard ArrowLeft -> 2 / 3
+    fireEvent.keyDown(window, { key: 'ArrowLeft' });
+    expect(within(lightbox).getByText('2 / 3')).toBeInTheDocument();
+    expect(within(lightbox).getByRole('img')).toHaveAttribute('src', '/uploads/p2.jpg');
+  });
 });

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useState, type FormEvent } from 'react';
 import {
+  AlertTriangle,
   CheckCircle2,
   Loader2,
   RefreshCw,
@@ -9,14 +10,32 @@ import {
 } from 'lucide-react';
 import type {
   FocusMode,
+  TaskConflictDTO,
   TaskTemplateDTO,
   TimingSemantic,
   VerificationType,
 } from '@doudou/shared';
-import { api } from '../lib/api';
-import { FOCUS_MODE_LABELS, VERIFICATION_LABELS, isValidHhmm } from '../child/childTime';
+import { ApiError, api, type CreateAdhocTaskPayload } from '../lib/api';
+import {
+  FOCUS_MODE_LABELS,
+  VERIFICATION_LABELS,
+  formatShanghaiHhmm,
+  isValidHhmm,
+} from '../child/childTime';
 import { useParentAuth } from './ParentAuthGate';
 import { useParentRealtime } from './ParentLayout';
+
+function formatConflictRange(conflict: TaskConflictDTO): string {
+  const startHhmm = formatShanghaiHhmm(conflict.plannedStartAt);
+  const startMs = Date.parse(conflict.plannedStartAt);
+  if (Number.isNaN(startMs)) {
+    return `${startHhmm}（约 ${conflict.estimatedMinutes} 分钟）`;
+  }
+  const endHhmm = formatShanghaiHhmm(
+    new Date(startMs + conflict.estimatedMinutes * 60_000).toISOString(),
+  );
+  return `${startHhmm} - ${endHhmm}（约 ${conflict.estimatedMinutes} 分钟）`;
+}
 
 const TIMING_LABELS: Record<TimingSemantic, string> = {
   deliverable: '交付型',
@@ -64,6 +83,17 @@ function CreateTaskModal({ onClose, onCreated }: CreateTaskModalProps) {
   const [latestDeadlineHhmm, setLatestDeadlineHhmm] = useState('20:30');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [conflicts, setConflicts] = useState<TaskConflictDTO[] | null>(null);
+  const [pendingAdhocPayload, setPendingAdhocPayload] = useState<CreateAdhocTaskPayload | null>(
+    null,
+  );
+
+  const clearConflictState = () => {
+    if (conflicts) {
+      setConflicts(null);
+      setPendingAdhocPayload(null);
+    }
+  };
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -80,6 +110,35 @@ function CreateTaskModal({ onClose, onCreated }: CreateTaskModalProps) {
     const defaults = defaultByVerification(next);
     setFocusMode(defaults.focusMode);
     setTimingSemantic(defaults.timingSemantic);
+  };
+
+  const submitAdhocTask = async (payload: CreateAdhocTaskPayload) => {
+    setSubmitting(true);
+    setError(null);
+    try {
+      await api.createAdhocTask(token, payload);
+      setConflicts(null);
+      setPendingAdhocPayload(null);
+      onCreated('adhoc', payload.title);
+    } catch (err) {
+      if (
+        err instanceof ApiError &&
+        err.status === 409 &&
+        err.code === 'SCHEDULE_CONFLICT' &&
+        err.conflicts &&
+        err.conflicts.length > 0
+      ) {
+        setConflicts(err.conflicts);
+        setPendingAdhocPayload(payload);
+        setError(null);
+      } else {
+        setConflicts(null);
+        setPendingAdhocPayload(null);
+        setError(err instanceof Error ? err.message : '保存任务失败，请稍后重试');
+      }
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   const handleSubmit = async (e: FormEvent) => {
@@ -118,40 +177,50 @@ function CreateTaskModal({ onClose, onCreated }: CreateTaskModalProps) {
       }
     }
 
+    if (mode === 'adhoc') {
+      await submitAdhocTask({
+        title: trimmedTitle,
+        verificationType,
+        focusMode,
+        timingSemantic,
+        estimatedMinutes: mins,
+        baseBeads: beads,
+        latestDeadlineHhmm,
+        ...(trimmedStart ? { plannedStartHhmm: trimmedStart } : {}),
+      });
+      return;
+    }
+
     setSubmitting(true);
     setError(null);
+    setConflicts(null);
+    setPendingAdhocPayload(null);
     try {
-      if (mode === 'adhoc') {
-        await api.createAdhocTask(token, {
-          title: trimmedTitle,
-          verificationType,
-          focusMode,
-          timingSemantic,
-          estimatedMinutes: mins,
-          baseBeads: beads,
-          latestDeadlineHhmm,
-          ...(trimmedStart ? { plannedStartHhmm: trimmedStart } : {}),
-        });
-      } else {
-        await api.createTemplate(token, {
-          title: trimmedTitle,
-          verificationType,
-          focusMode,
-          timingSemantic,
-          estimatedMinutes: mins,
-          baseBeads: beads,
-          suggestedStartHhmm: trimmedStart || null,
-          latestDeadlineHhmm,
-          isDailyRepeat: true,
-          active: true,
-        });
-      }
-      onCreated(mode, trimmedTitle);
+      await api.createTemplate(token, {
+        title: trimmedTitle,
+        verificationType,
+        focusMode,
+        timingSemantic,
+        estimatedMinutes: mins,
+        baseBeads: beads,
+        suggestedStartHhmm: trimmedStart || null,
+        latestDeadlineHhmm,
+        isDailyRepeat: true,
+        active: true,
+      });
+      onCreated('template', trimmedTitle);
     } catch (err) {
       setError(err instanceof Error ? err.message : '保存任务失败，请稍后重试');
     } finally {
       setSubmitting(false);
     }
+  };
+
+  const handleIgnoreConflictPublish = async () => {
+    if (!pendingAdhocPayload || submitting) {
+      return;
+    }
+    await submitAdhocTask({ ...pendingAdhocPayload, allowConflict: true });
   };
 
   return (
@@ -188,7 +257,10 @@ function CreateTaskModal({ onClose, onCreated }: CreateTaskModalProps) {
         <div className="grid grid-cols-2 gap-2 rounded-2xl bg-cream-deep/70 p-1">
           <button
             type="button"
-            onClick={() => setMode('adhoc')}
+            onClick={() => {
+              setMode('adhoc');
+              clearConflictState();
+            }}
             className={`min-h-[44px] rounded-xl text-xs font-semibold transition ${
               mode === 'adhoc' ? 'bg-paper text-ink shadow-xs' : 'text-ink-muted'
             }`}
@@ -197,7 +269,10 @@ function CreateTaskModal({ onClose, onCreated }: CreateTaskModalProps) {
           </button>
           <button
             type="button"
-            onClick={() => setMode('template')}
+            onClick={() => {
+              setMode('template');
+              clearConflictState();
+            }}
             className={`min-h-[44px] rounded-xl text-xs font-semibold transition ${
               mode === 'template' ? 'bg-paper text-ink shadow-xs' : 'text-ink-muted'
             }`}
@@ -241,7 +316,7 @@ function CreateTaskModal({ onClose, onCreated }: CreateTaskModalProps) {
             </select>
           </div>
 
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div className="space-y-1">
               <label htmlFor={focusId} className="block text-xs font-medium text-ink">
                 专注模式
@@ -252,8 +327,8 @@ function CreateTaskModal({ onClose, onCreated }: CreateTaskModalProps) {
                 onChange={(e) => setFocusMode(e.target.value as FocusMode)}
                 className="min-h-[46px] w-full rounded-2xl border border-line bg-cream/70 px-3 text-xs text-ink focus:border-mint-deep focus:bg-paper focus:outline-none"
               >
-                <option value="desktop_companion">桌前常亮</option>
-                <option value="offscreen_timer">离屏计时</option>
+                <option value="desktop_companion">{FOCUS_MODE_LABELS.desktop_companion}</option>
+                <option value="offscreen_timer">{FOCUS_MODE_LABELS.offscreen_timer}</option>
               </select>
             </div>
             <div className="space-y-1">
@@ -272,6 +347,12 @@ function CreateTaskModal({ onClose, onCreated }: CreateTaskModalProps) {
             </div>
           </div>
 
+          <p className="rounded-xl bg-cream/80 px-3 py-2 text-[11px] leading-relaxed text-ink-muted">
+            {focusMode === 'desktop_companion'
+              ? '防切出模式适合纸质作业/阅读：iPad 屏幕常亮，切出超 15 秒会暂停计时并提醒家长。'
+              : '允许切后台/离屏适合需要在 iPad 上用其他 App（背单词/网课/画画）或运动的任务：切出不中断计时，完成后回来传照片或截图即可。'}
+          </p>
+
           <div className="grid grid-cols-2 gap-3">
             <div className="space-y-1">
               <label htmlFor={minutesId} className="block text-xs font-medium text-ink">
@@ -284,7 +365,10 @@ function CreateTaskModal({ onClose, onCreated }: CreateTaskModalProps) {
                 min={1}
                 step={1}
                 value={estimatedMinutes}
-                onChange={(e) => setEstimatedMinutes(e.target.value)}
+                onChange={(e) => {
+                  setEstimatedMinutes(e.target.value);
+                  clearConflictState();
+                }}
                 className="min-h-[46px] w-full rounded-2xl border border-line bg-cream/70 px-3 text-sm tabular-nums text-ink focus:border-mint-deep focus:bg-paper focus:outline-none"
               />
             </div>
@@ -314,7 +398,10 @@ function CreateTaskModal({ onClose, onCreated }: CreateTaskModalProps) {
                 id={startId}
                 type="time"
                 value={startHhmm}
-                onChange={(e) => setStartHhmm(e.target.value)}
+                onChange={(e) => {
+                  setStartHhmm(e.target.value);
+                  clearConflictState();
+                }}
                 className="min-h-[46px] w-full rounded-2xl border border-line bg-cream/70 px-3 text-sm tabular-nums text-ink focus:border-mint-deep focus:bg-paper focus:outline-none"
               />
             </div>
@@ -326,11 +413,55 @@ function CreateTaskModal({ onClose, onCreated }: CreateTaskModalProps) {
                 id={deadlineId}
                 type="time"
                 value={latestDeadlineHhmm}
-                onChange={(e) => setLatestDeadlineHhmm(e.target.value)}
+                onChange={(e) => {
+                  setLatestDeadlineHhmm(e.target.value);
+                  clearConflictState();
+                }}
                 className="min-h-[46px] w-full rounded-2xl border border-line bg-cream/70 px-3 text-sm tabular-nums text-ink focus:border-mint-deep focus:bg-paper focus:outline-none"
               />
             </div>
           </div>
+
+          {conflicts && conflicts.length > 0 ? (
+            <div
+              role="alert"
+              className="space-y-3 rounded-2xl border border-amber-soft-deep/70 bg-amber-soft/40 p-3.5 text-xs text-ink"
+            >
+              <div className="flex items-start gap-2">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-soft-deep" />
+                <div className="space-y-1">
+                  <p className="font-semibold">该时间段与已有任务重叠，请确认：</p>
+                  <ul className="space-y-1 text-ink-muted">
+                    {conflicts.map((item) => (
+                      <li key={item.id} className="flex flex-wrap items-center gap-1.5">
+                        <span className="font-medium text-ink">{item.title}</span>
+                        <span className="tabular-nums">{formatConflictRange(item)}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  disabled={submitting}
+                  onClick={clearConflictState}
+                  className="inline-flex min-h-[44px] items-center justify-center rounded-full border border-line bg-paper px-3 text-xs font-medium text-ink"
+                >
+                  回去改时间
+                </button>
+                <button
+                  type="button"
+                  disabled={submitting}
+                  onClick={() => void handleIgnoreConflictPublish()}
+                  className="inline-flex min-h-[44px] items-center justify-center gap-1 rounded-full bg-amber-soft px-3 text-xs font-semibold text-ink transition hover:bg-amber-soft-deep/60 disabled:opacity-60"
+                >
+                  {submitting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
+                  <span>忽略冲突，仍要发布</span>
+                </button>
+              </div>
+            </div>
+          ) : null}
 
           {error ? (
             <p

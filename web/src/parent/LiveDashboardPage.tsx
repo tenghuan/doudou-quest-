@@ -8,11 +8,13 @@ import {
   Clock,
   Heart,
   Loader2,
+  OctagonX,
   PauseCircle,
   RefreshCw,
   Send,
   Sparkles,
   Timer,
+  Trash2,
   X,
 } from 'lucide-react';
 import type { TaskInstanceDTO, TaskStatus } from '@doudou/shared';
@@ -288,6 +290,9 @@ export function LiveDashboardPage() {
   const [openNudgeTaskId, setOpenNudgeTaskId] = useState<string | null>(null);
   const [openPraiseTaskId, setOpenPraiseTaskId] = useState<string | null>(null);
   const [rescheduleTarget, setRescheduleTarget] = useState<TaskInstanceDTO | null>(null);
+  const [forceStopTarget, setForceStopTarget] = useState<TaskInstanceDTO | null>(null);
+  const [withdrawTarget, setWithdrawTarget] = useState<TaskInstanceDTO | null>(null);
+  const [controlBusy, setControlBusy] = useState(false);
 
   const praisingRef = useRef(false);
   const pendingPraiseRef = useRef<{ key: string; id: string } | null>(null);
@@ -330,6 +335,20 @@ export function LiveDashboardPage() {
     }, 1000);
     return () => clearInterval(timer);
   }, []);
+
+  useEffect(() => {
+    if (!forceStopTarget && !withdrawTarget) {
+      return;
+    }
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !controlBusy) {
+        setForceStopTarget(null);
+        setWithdrawTarget(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [forceStopTarget, withdrawTarget, controlBusy]);
 
   const combinedReworkTasks = useMemo(() => {
     const map = new Map<string, TaskInstanceDTO>();
@@ -475,6 +494,52 @@ export function LiveDashboardPage() {
     refreshAll();
   };
 
+  const handleForceStopConfirm = async (task: TaskInstanceDTO) => {
+    if (controlBusy) {
+      return;
+    }
+    setControlBusy(true);
+    setError(null);
+    setFeedback(null);
+    try {
+      const updated = await api.forceStopTask(token, task.id);
+      setTasks((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
+      setReworkTasks((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
+      setForceStopTarget(null);
+      setFeedback(`已停止「${task.title}」的专注，任务已退回待开始`);
+      refreshAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '强制停止失败，请稍后重试');
+      setForceStopTarget(null);
+    } finally {
+      setControlBusy(false);
+    }
+  };
+
+  const handleWithdrawConfirm = async (task: TaskInstanceDTO) => {
+    if (controlBusy) {
+      return;
+    }
+    setControlBusy(true);
+    setError(null);
+    setFeedback(null);
+    try {
+      await api.withdrawTask(token, task.id);
+      setTasks((prev) => prev.filter((t) => t.id !== task.id));
+      setReworkTasks((prev) => prev.filter((t) => t.id !== task.id));
+      setForceStopTarget(null);
+      setWithdrawTarget(null);
+      setFeedback(`已撤回任务「${task.title}」`);
+      refreshAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '撤回任务失败，请稍后重试');
+      setForceStopTarget(null);
+      setWithdrawTarget(null);
+    } finally {
+      setControlBusy(false);
+    }
+  };
+
   const statusCardTone =
     liveState === 'focusing'
       ? 'border-mint-deep/70 bg-gradient-to-br from-mint/45 via-paper to-paper'
@@ -596,6 +661,21 @@ export function LiveDashboardPage() {
               </>
             )}
           </div>
+
+          {activeTask &&
+          (liveState === 'focusing' ||
+            liveState === 'focus_paused' ||
+            liveState === 'buffer_active') ? (
+            <button
+              type="button"
+              disabled={controlBusy}
+              onClick={() => setForceStopTarget(activeTask)}
+              className="inline-flex min-h-[44px] shrink-0 items-center gap-1 rounded-full border border-blush-deep/70 bg-paper px-3 text-xs font-semibold text-ink transition hover:bg-blush/35 disabled:opacity-50"
+            >
+              <OctagonX className="h-3.5 w-3.5 text-blush-deep" />
+              <span>强制停止</span>
+            </button>
+          ) : null}
         </div>
 
         {/* Summary pills */}
@@ -692,6 +772,17 @@ export function LiveDashboardPage() {
               {task.reworkReason ? (
                 <p className="mt-1 text-xs text-ink-muted">{task.reworkReason}</p>
               ) : null}
+              <div className="mt-2 flex justify-end">
+                <button
+                  type="button"
+                  disabled={controlBusy}
+                  onClick={() => setWithdrawTarget(task)}
+                  className="inline-flex min-h-[44px] items-center gap-1 rounded-full border border-line bg-cream px-3 text-xs text-ink-muted transition hover:bg-blush/35 hover:text-ink"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  <span>撤回</span>
+                </button>
+              </div>
             </div>
           ))}
         </section>
@@ -723,6 +814,12 @@ export function LiveDashboardPage() {
                 task.status === 'buffer_active' ||
                 task.status === 'focus_paused' ||
                 task.status === 'rework_required';
+              const isActiveTask =
+                task.status === 'focusing' ||
+                task.status === 'focus_paused' ||
+                task.status === 'buffer_active';
+              const canWithdrawDirect =
+                task.status === 'pending' || task.status === 'rework_required';
               const overdue = task.status === 'pending' && isTaskOverdue(task, nowMs);
 
               return (
@@ -789,6 +886,30 @@ export function LiveDashboardPage() {
                         <span>顺延/改时间</span>
                       </button>
                     ) : null}
+
+                    {isActiveTask ? (
+                      <button
+                        type="button"
+                        disabled={controlBusy}
+                        onClick={() => setForceStopTarget(task)}
+                        className="inline-flex min-h-[44px] items-center gap-1 rounded-full border border-blush-deep/65 bg-blush/20 px-3 text-xs font-semibold text-ink transition hover:bg-blush/40 disabled:opacity-50"
+                      >
+                        <OctagonX className="h-3.5 w-3.5 text-blush-deep" />
+                        <span>强制停止</span>
+                      </button>
+                    ) : null}
+
+                    {canWithdrawDirect ? (
+                      <button
+                        type="button"
+                        disabled={controlBusy}
+                        onClick={() => setWithdrawTarget(task)}
+                        className="inline-flex min-h-[44px] items-center gap-1 rounded-full border border-line bg-paper px-3 text-xs font-medium text-ink-muted transition hover:bg-blush/35 hover:text-ink disabled:opacity-50"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        <span>撤回</span>
+                      </button>
+                    ) : null}
                   </div>
 
                   {openPraiseTaskId === task.id ? (
@@ -835,6 +956,100 @@ export function LiveDashboardPage() {
           onClose={() => setRescheduleTarget(null)}
           onSave={handleRescheduleSave}
         />
+      ) : null}
+
+      {forceStopTarget ? (
+        <div
+          className="fixed inset-0 z-50 flex items-end justify-center bg-ink/40 p-3 backdrop-blur-[2px] sm:items-center"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !controlBusy) {
+              setForceStopTarget(null);
+            }
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="强制停止当前任务"
+            className="paper-card w-full max-w-sm space-y-4 p-5"
+          >
+            <div className="space-y-1.5">
+              <h2 className="text-base font-semibold text-ink">强制停止当前任务？</h2>
+              <p className="text-xs leading-relaxed text-ink-muted">
+                「<span className="font-medium text-ink">{forceStopTarget.title}</span>」正在进行中。停止后孩子 iPad 会立刻退出专注页面，本轮不发放拼豆。
+              </p>
+            </div>
+            <div className="flex flex-col gap-2">
+              <button
+                type="button"
+                disabled={controlBusy}
+                onClick={() => void handleForceStopConfirm(forceStopTarget)}
+                className="inline-flex min-h-[46px] w-full items-center justify-center gap-1.5 rounded-full bg-amber-soft px-4 text-sm font-semibold text-ink transition hover:bg-amber-soft-deep/55 disabled:opacity-60"
+              >
+                {controlBusy ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
+                <span>停止专注，退回待开始</span>
+              </button>
+              <button
+                type="button"
+                disabled={controlBusy}
+                onClick={() => void handleWithdrawConfirm(forceStopTarget)}
+                className="inline-flex min-h-[46px] w-full items-center justify-center gap-1.5 rounded-full bg-blush px-4 text-sm font-semibold text-ink transition hover:bg-blush-deep/65 disabled:opacity-60"
+              >
+                <span>停止并撤回任务</span>
+              </button>
+              <button
+                type="button"
+                disabled={controlBusy}
+                onClick={() => setForceStopTarget(null)}
+                className="inline-flex min-h-[44px] w-full items-center justify-center rounded-full border border-line bg-paper text-sm text-ink-muted"
+              >
+                取消
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {withdrawTarget ? (
+        <div
+          className="fixed inset-0 z-50 flex items-end justify-center bg-ink/40 p-3 backdrop-blur-[2px] sm:items-center"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !controlBusy) {
+              setWithdrawTarget(null);
+            }
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="确认撤回任务"
+            className="paper-card w-full max-w-sm space-y-4 p-5 text-center"
+          >
+            <h2 className="text-base font-semibold text-ink">确认撤回任务？</h2>
+            <p className="text-xs leading-relaxed text-ink-muted">
+              撤回「<span className="font-medium text-ink">{withdrawTarget.title}</span>」后，该任务会立刻从孩子今日计划中移除。
+            </p>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                disabled={controlBusy}
+                onClick={() => setWithdrawTarget(null)}
+                className="inline-flex min-h-[44px] flex-1 items-center justify-center rounded-full border border-line bg-paper text-sm text-ink-muted"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                disabled={controlBusy}
+                onClick={() => void handleWithdrawConfirm(withdrawTarget)}
+                className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-full bg-blush px-4 text-sm font-semibold text-ink disabled:opacity-60"
+              >
+                {controlBusy ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
+                <span>确认撤回</span>
+              </button>
+            </div>
+          </div>
+        </div>
       ) : null}
     </div>
   );

@@ -2,6 +2,8 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import {
   CheckCircle2,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   ChevronUp,
   ClipboardCheck,
   Heart,
@@ -23,21 +25,66 @@ import { useParentAuth } from './ParentAuthGate';
 import { useParentRealtime } from './ParentLayout';
 
 export interface PhotoLightboxProps {
-  src: string;
+  src?: string;
+  images?: string[];
+  initialIndex?: number;
   alt: string;
   onClose: () => void;
 }
 
-export function PhotoLightbox({ src, alt, onClose }: PhotoLightboxProps) {
+export function PhotoLightbox({
+  src,
+  images,
+  initialIndex = 0,
+  alt,
+  onClose,
+}: PhotoLightboxProps) {
+  const photoList = useMemo(() => {
+    if (images && images.length > 0) {
+      return images;
+    }
+    return src ? [src] : [];
+  }, [images, src]);
+
+  const maxIndex = Math.max(0, photoList.length - 1);
+  const clampIndex = useCallback(
+    (idx: number) => Math.min(Math.max(0, idx), maxIndex),
+    [maxIndex],
+  );
+
+  const [currentIndex, setCurrentIndex] = useState(() => clampIndex(initialIndex));
+
+  useEffect(() => {
+    setCurrentIndex(clampIndex(initialIndex));
+  }, [initialIndex, clampIndex]);
+
+  const safeIndex = clampIndex(currentIndex);
+  const activeSrc = photoList[safeIndex] ?? '';
+  const hasMultiple = photoList.length > 1;
+
+  const goPrev = useCallback(() => {
+    setCurrentIndex((prev) => Math.max(0, prev - 1));
+  }, []);
+
+  const goNext = useCallback(() => {
+    setCurrentIndex((prev) => Math.min(maxIndex, prev + 1));
+  }, [maxIndex]);
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         onClose();
+      } else if (e.key === 'ArrowLeft' && hasMultiple) {
+        e.preventDefault();
+        goPrev();
+      } else if (e.key === 'ArrowRight' && hasMultiple) {
+        e.preventDefault();
+        goNext();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [onClose]);
+  }, [onClose, hasMultiple, goPrev, goNext]);
 
   return (
     <div
@@ -52,7 +99,14 @@ export function PhotoLightbox({ src, alt, onClose }: PhotoLightboxProps) {
       }}
     >
       <div className="mb-3 flex w-full max-w-2xl items-center justify-between gap-2 text-paper">
-        <p className="truncate text-sm font-medium">{alt}</p>
+        <div className="flex min-w-0 items-center gap-2">
+          <p className="truncate text-sm font-medium">{alt}</p>
+          {hasMultiple ? (
+            <span className="shrink-0 rounded-full bg-paper/15 px-2.5 py-0.5 text-xs font-medium tabular-nums">
+              {safeIndex + 1} / {photoList.length}
+            </span>
+          ) : null}
+        </div>
         <button
           type="button"
           aria-label="关闭预览"
@@ -62,11 +116,48 @@ export function PhotoLightbox({ src, alt, onClose }: PhotoLightboxProps) {
           <X className="h-5 w-5" />
         </button>
       </div>
-      <div className="flex max-h-[82vh] w-full max-w-2xl items-center justify-center overflow-auto rounded-2xl bg-ink/40">
-        <img src={src} alt={alt} className="max-h-[80vh] w-auto max-w-full object-contain" />
+      <div className="flex max-h-[76vh] w-full max-w-2xl items-center justify-center overflow-auto rounded-2xl bg-ink/40">
+        {activeSrc ? (
+          <img
+            src={activeSrc}
+            alt={hasMultiple ? `${alt}（第 ${safeIndex + 1} 张）` : alt}
+            className="max-h-[74vh] w-auto max-w-full object-contain"
+          />
+        ) : null}
       </div>
+      {hasMultiple ? (
+        <div className="mt-3 flex w-full max-w-2xl items-center justify-center gap-4">
+          <button
+            type="button"
+            aria-label="上一张"
+            disabled={safeIndex <= 0}
+            onClick={goPrev}
+            className="inline-flex min-h-[44px] items-center gap-1 rounded-full bg-paper/15 px-4 text-sm font-medium text-paper transition hover:bg-paper/25 disabled:cursor-not-allowed disabled:opacity-35"
+          >
+            <ChevronLeft className="h-4 w-4" />
+            <span>上一张</span>
+          </button>
+          <button
+            type="button"
+            aria-label="下一张"
+            disabled={safeIndex >= maxIndex}
+            onClick={goNext}
+            className="inline-flex min-h-[44px] items-center gap-1 rounded-full bg-paper/15 px-4 text-sm font-medium text-paper transition hover:bg-paper/25 disabled:cursor-not-allowed disabled:opacity-35"
+          >
+            <span>下一张</span>
+            <ChevronRight className="h-4 w-4" />
+          </button>
+        </div>
+      ) : null}
     </div>
   );
+}
+
+function getTaskImages(task: TaskInstanceDTO): string[] {
+  if (Array.isArray(task.submittedImageUrls) && task.submittedImageUrls.length > 0) {
+    return task.submittedImageUrls;
+  }
+  return task.submittedImageUrl ? [task.submittedImageUrl] : [];
 }
 
 function generatePraiseId(): string {
@@ -94,7 +185,11 @@ export function ReviewQueuePage() {
   const [reworkErrors, setReworkErrors] = useState<Record<string, string>>({});
 
   const [completedOpen, setCompletedOpen] = useState(false);
-  const [lightbox, setLightbox] = useState<{ src: string; alt: string } | null>(null);
+  const [lightbox, setLightbox] = useState<{
+    images: string[];
+    initialIndex: number;
+    alt: string;
+  } | null>(null);
   const praisingRef = useRef(false);
   const pendingPraiseRef = useRef<Map<string, string>>(new Map());
 
@@ -327,6 +422,7 @@ export function ReviewQueuePage() {
             const reworkOpen = reworkOpenId === task.id;
             const reasonInputId = `${reasonPrefix}-${task.id}`;
             const reworkError = reworkErrors[task.id];
+            const images = getTaskImages(task);
 
             return (
               <article
@@ -360,20 +456,21 @@ export function ReviewQueuePage() {
                   </p>
                 ) : null}
 
-                {task.submittedImageUrl ? (
+                {images.length === 1 ? (
                   <button
                     type="button"
                     aria-label={`放大查看 ${task.title} 照片`}
                     onClick={() =>
                       setLightbox({
-                        src: task.submittedImageUrl!,
+                        images,
+                        initialIndex: 0,
                         alt: `${task.title} 提交照片`,
                       })
                     }
                     className="group relative block w-full overflow-hidden rounded-2xl border border-line bg-cream-deep"
                   >
                     <img
-                      src={task.submittedImageUrl}
+                      src={images[0]}
                       alt={`${task.title} 提交照片`}
                       className="max-h-72 w-full object-contain"
                     />
@@ -382,6 +479,41 @@ export function ReviewQueuePage() {
                       <span>点击放大</span>
                     </span>
                   </button>
+                ) : images.length > 1 ? (
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between text-xs text-ink-muted">
+                      <span>点击任意一张可全屏左右切换查看</span>
+                      <span className="rounded-full bg-cream-deep px-2.5 py-0.5 font-medium tabular-nums text-ink">
+                        共 {images.length} 张
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-3 gap-2">
+                      {images.map((imgUrl, idx) => (
+                        <button
+                          key={`${imgUrl}-${idx}`}
+                          type="button"
+                          aria-label={`放大查看 ${task.title} 第 ${idx + 1} 张照片`}
+                          onClick={() =>
+                            setLightbox({
+                              images,
+                              initialIndex: idx,
+                              alt: `${task.title} 提交照片`,
+                            })
+                          }
+                          className="group relative aspect-square overflow-hidden rounded-2xl border border-line bg-cream-deep"
+                        >
+                          <img
+                            src={imgUrl}
+                            alt={`${task.title} 第 ${idx + 1} 张`}
+                            className="h-full w-full object-cover"
+                          />
+                          <span className="absolute right-1.5 bottom-1.5 rounded-full bg-ink/65 px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-paper">
+                            {idx + 1}/{images.length}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
                 ) : null}
 
                 <div className="flex flex-col gap-2">
@@ -503,61 +635,94 @@ export function ReviewQueuePage() {
             {completedTodayTasks.length === 0 ? (
               <p className="py-2 text-center text-xs text-ink-muted">今天还没有已完成记录</p>
             ) : (
-              completedTodayTasks.map((task) => (
-                <div
-                  key={task.id}
-                  className="space-y-2 rounded-2xl border border-line/80 bg-cream/55 p-3"
-                >
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="text-sm font-medium text-ink">{task.title}</span>
-                        <span className="rounded-full bg-mint/65 px-2 py-0.5 text-[11px] text-ink">
-                          {VERIFICATION_LABELS[task.verificationType]}
-                        </span>
+              completedTodayTasks.map((task) => {
+                const completedImages = getTaskImages(task);
+                return (
+                  <div
+                    key={task.id}
+                    className="space-y-2 rounded-2xl border border-line/80 bg-cream/55 p-3"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-sm font-medium text-ink">{task.title}</span>
+                          <span className="rounded-full bg-mint/65 px-2 py-0.5 text-[11px] text-ink">
+                            {VERIFICATION_LABELS[task.verificationType]}
+                          </span>
+                          {completedImages.length > 1 ? (
+                            <span className="rounded-full bg-cream-deep px-2 py-0.5 text-[11px] tabular-nums text-ink-muted">
+                              共 {completedImages.length} 张
+                            </span>
+                          ) : null}
+                        </div>
+                        {task.approvedAt ? (
+                          <p className="mt-0.5 text-[11px] tabular-nums text-ink-muted">
+                            完成于 {formatShanghaiHhmm(task.approvedAt)}
+                          </p>
+                        ) : null}
                       </div>
-                      {task.approvedAt ? (
-                        <p className="mt-0.5 text-[11px] tabular-nums text-ink-muted">
-                          完成于 {formatShanghaiHhmm(task.approvedAt)}
-                        </p>
-                      ) : null}
+                      <button
+                        type="button"
+                        disabled={busyTaskId === task.id}
+                        onClick={() => void handlePraiseCompleted(task)}
+                        className="inline-flex min-h-[44px] shrink-0 items-center gap-1 rounded-full border border-blush-deep/50 bg-paper px-3 text-xs font-medium text-ink"
+                      >
+                        <Heart className="h-3.5 w-3.5 text-blush-deep" />
+                        <span>赞赏</span>
+                      </button>
                     </div>
-                    <button
-                      type="button"
-                      disabled={busyTaskId === task.id}
-                      onClick={() => void handlePraiseCompleted(task)}
-                      className="inline-flex min-h-[44px] shrink-0 items-center gap-1 rounded-full border border-blush-deep/50 bg-paper px-3 text-xs font-medium text-ink"
-                    >
-                      <Heart className="h-3.5 w-3.5 text-blush-deep" />
-                      <span>赞赏</span>
-                    </button>
+
+                    {task.submittedNote ? (
+                      <p className="text-xs leading-relaxed text-ink-muted">{task.submittedNote}</p>
+                    ) : null}
+
+                    {completedImages.length === 1 ? (
+                      <button
+                        type="button"
+                        aria-label={`放大查看 ${task.title} 记录照片`}
+                        onClick={() =>
+                          setLightbox({
+                            images: completedImages,
+                            initialIndex: 0,
+                            alt: `${task.title} 记录照片`,
+                          })
+                        }
+                        className="block overflow-hidden rounded-xl border border-line bg-paper"
+                      >
+                        <img
+                          src={completedImages[0]}
+                          alt={`${task.title} 记录照片`}
+                          className="h-32 w-auto object-cover"
+                        />
+                      </button>
+                    ) : completedImages.length > 1 ? (
+                      <div className="grid grid-cols-3 gap-2">
+                        {completedImages.map((imgUrl, idx) => (
+                          <button
+                            key={`${imgUrl}-${idx}`}
+                            type="button"
+                            aria-label={`放大查看 ${task.title} 第 ${idx + 1} 张记录照片`}
+                            onClick={() =>
+                              setLightbox({
+                                images: completedImages,
+                                initialIndex: idx,
+                                alt: `${task.title} 记录照片`,
+                              })
+                            }
+                            className="aspect-square overflow-hidden rounded-xl border border-line bg-paper"
+                          >
+                            <img
+                              src={imgUrl}
+                              alt={`${task.title} 记录照片 ${idx + 1}`}
+                              className="h-full w-full object-cover"
+                            />
+                          </button>
+                        ))}
+                      </div>
+                    ) : null}
                   </div>
-
-                  {task.submittedNote ? (
-                    <p className="text-xs leading-relaxed text-ink-muted">{task.submittedNote}</p>
-                  ) : null}
-
-                  {task.submittedImageUrl ? (
-                    <button
-                      type="button"
-                      aria-label={`放大查看 ${task.title} 记录照片`}
-                      onClick={() =>
-                        setLightbox({
-                          src: task.submittedImageUrl!,
-                          alt: `${task.title} 记录照片`,
-                        })
-                      }
-                      className="block overflow-hidden rounded-xl border border-line bg-paper"
-                    >
-                      <img
-                        src={task.submittedImageUrl}
-                        alt={`${task.title} 记录照片`}
-                        className="h-32 w-auto object-cover"
-                      />
-                    </button>
-                  ) : null}
-                </div>
-              ))
+                );
+              })
             )}
           </div>
         ) : null}
@@ -565,7 +730,8 @@ export function ReviewQueuePage() {
 
       {lightbox ? (
         <PhotoLightbox
-          src={lightbox.src}
+          images={lightbox.images}
+          initialIndex={lightbox.initialIndex}
           alt={lightbox.alt}
           onClose={() => setLightbox(null)}
         />
