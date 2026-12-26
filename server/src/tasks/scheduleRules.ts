@@ -1,8 +1,15 @@
-import type { FocusMode, TaskStatus, TimingSemantic, VerificationType } from '@doudou/shared';
+import type {
+  FocusMode,
+  TaskConflictDTO,
+  TaskStatus,
+  TimingSemantic,
+  VerificationType,
+} from '@doudou/shared';
 
 export const SHANGHAI_TIME_ZONE = 'Asia/Shanghai';
 export const LOCK_WINDOW_MS = 30 * 60 * 1000;
 export const DEFAULT_LEAD_MINUTES = 60;
+export const PAST_START_GRACE_MS = 5 * 60 * 1000;
 
 const DATE_STR_RE = /^\d{4}-\d{2}-\d{2}$/;
 const HHMM_RE = /^([01]\d|2[0-3]):([0-5]\d)$/;
@@ -54,6 +61,7 @@ export interface TaskRow {
   buffer_used: number;
   buffer_expires_at: string | null;
   submitted_image_url: string | null;
+  submitted_image_urls_json: string | null;
   submitted_note: string | null;
   submitted_at: string | null;
   approved_at: string | null;
@@ -225,4 +233,56 @@ export function evaluateChildReschedule(
     allowed: true,
     onTimeBonusEligible: existingEligible,
   };
+}
+
+export function findConflictingTasks(
+  existingTasks: ReadonlyArray<
+    Pick<TaskRow, 'id' | 'title' | 'planned_start_at' | 'estimated_minutes' | 'status' | 'verification_type'>
+  >,
+  candidateStartIso: string,
+  candidateEstimatedMinutes: number,
+  excludeId?: string,
+): TaskConflictDTO[] {
+  const candidateStart = parseStrictIsoTimestamp(candidateStartIso);
+  if (!candidateStart || !Number.isFinite(candidateEstimatedMinutes) || candidateEstimatedMinutes <= 0) {
+    return [];
+  }
+  const candStartMs = candidateStart.getTime();
+  const candEndMs = candStartMs + candidateEstimatedMinutes * 60 * 1000;
+
+  const activeStatuses = new Set<TaskStatus>([
+    'pending',
+    'buffer_active',
+    'focusing',
+    'focus_paused',
+  ]);
+  const conflicts: TaskConflictDTO[] = [];
+
+  for (const row of existingTasks) {
+    if (excludeId && row.id === excludeId) {
+      continue;
+    }
+    if (!activeStatuses.has(row.status)) {
+      continue;
+    }
+    if (row.verification_type === 'screen_time_screenshot') {
+      continue;
+    }
+    const rowStart = parseStrictIsoTimestamp(row.planned_start_at);
+    if (!rowStart) {
+      continue;
+    }
+    const rowStartMs = rowStart.getTime();
+    const rowEndMs = rowStartMs + Math.max(1, row.estimated_minutes) * 60 * 1000;
+    if (candStartMs < rowEndMs && rowStartMs < candEndMs) {
+      conflicts.push({
+        id: row.id,
+        title: row.title,
+        plannedStartAt: row.planned_start_at,
+        estimatedMinutes: row.estimated_minutes,
+      });
+    }
+  }
+
+  return conflicts;
 }

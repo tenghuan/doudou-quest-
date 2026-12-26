@@ -48,6 +48,7 @@ CREATE TABLE IF NOT EXISTS task_instances (
   buffer_used INTEGER NOT NULL DEFAULT 0,
   buffer_expires_at TEXT,
   submitted_image_url TEXT,
+  submitted_image_urls_json TEXT,
   submitted_note TEXT,
   submitted_at TEXT,
   approved_at TEXT,

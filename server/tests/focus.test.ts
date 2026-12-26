@@ -25,8 +25,9 @@ describe('Anti-procrastination decay, 3-min buffer, and dual focus engine', () =
         timingSemantic: 'deliverable',
         estimatedMinutes: 20,
         baseBeads: 10,
-        plannedStartAt: parseShanghaiDateTime('2026-12-25', '18:00').toISOString(),
+        plannedStartAt: currentNow.toISOString(),
         latestDeadlineAt: parseShanghaiDateTime('2026-12-25', '21:00').toISOString(),
+        allowConflict: true,
         ...overrides,
       });
     expect(res.status).toBe(201);
@@ -413,8 +414,11 @@ describe('Anti-procrastination decay, 3-min buffer, and dual focus engine', () =
   });
 
   it('locks on-time rare beads when startFocus runs across decay tiers and respects ineligible flag', async () => {
-    // Tier 2: +10m -> +1 rare bead
+    // Create t2 & t3 at 18:00 before clock advances
     const t2 = await createTask({ title: '任务二' });
+    const t3 = await createTask({ title: '任务三', baseBeads: 14 });
+
+    // Tier 2: +10m -> +1 rare bead
     currentNow = parseShanghaiDateTime('2026-12-25', '18:10');
     const res2 = await request(app).post(`/api/tasks/${t2.id}/focus/start`);
     expect(res2.status).toBe(200);
@@ -422,7 +426,6 @@ describe('Anti-procrastination decay, 3-min buffer, and dual focus engine', () =
     db.prepare("UPDATE task_instances SET status = 'completed' WHERE id = ?").run(t2.id);
 
     // Tier 3: +20m -> 0 rare beads, base beads kept
-    const t3 = await createTask({ title: '任务三', baseBeads: 14 });
     currentNow = parseShanghaiDateTime('2026-12-25', '18:20');
     const res3 = await request(app).post(`/api/tasks/${t3.id}/focus/start`);
     expect(res3.status).toBe(200);

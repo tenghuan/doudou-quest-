@@ -40,7 +40,16 @@ export type RealtimeEventType =
   | 'wish_updated'
   | 'wish_redeem_requested'
   | 'parent_praise'
-  | 'parent_nudge';
+  | 'parent_nudge'
+  | 'task_withdrawn'
+  | 'task_force_stopped';
+
+export interface TaskConflictDTO {
+  id: string;
+  title: string;
+  plannedStartAt: string;
+  estimatedMinutes: number;
+}
 
 export interface TaskTemplateDTO {
   id: string;
@@ -90,6 +99,7 @@ export interface TaskInstanceDTO {
   bufferUsed: boolean;
   bufferExpiresAt: string | null;
   submittedImageUrl: string | null;
+  submittedImageUrls: string[];
   submittedNote: string | null;
   submittedAt: string | null;
   approvedAt: string | null;

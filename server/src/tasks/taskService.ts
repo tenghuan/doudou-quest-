@@ -3,14 +3,17 @@ import type Database from 'better-sqlite3';
 import type {
   FocusMode,
   RealtimeEvent,
+  TaskConflictDTO,
   TaskInstanceDTO,
   TaskTemplateDTO,
   TimingSemantic,
   VerificationType,
 } from '@doudou/shared';
 import {
+  PAST_START_GRACE_MS,
   computeDefaultPlannedStart,
   evaluateChildReschedule,
+  findConflictingTasks,
   getShanghaiDateStr,
   isValidDateStr,
   isValidHhmm,
@@ -30,11 +33,19 @@ const TIMING_SEMANTICS: readonly TimingSemantic[] = ['deliverable', 'duration_ta
 
 export class TaskError extends Error {
   readonly status: number;
+  readonly code?: string;
+  readonly conflicts?: TaskConflictDTO[];
 
-  constructor(status: number, message: string) {
+  constructor(
+    status: number,
+    message: string,
+    extras?: { code?: string; conflicts?: TaskConflictDTO[] },
+  ) {
     super(message);
     this.name = 'TaskError';
     this.status = status;
+    this.code = extras?.code;
+    this.conflicts = extras?.conflicts;
   }
 }
 
@@ -67,6 +78,7 @@ export interface CreateAdhocTaskInput {
   latestDeadlineAt?: unknown;
   latestDeadlineHhmm?: unknown;
   sortOrder?: unknown;
+  allowConflict?: unknown;
 }
 
 export interface TodayTasksResult {
@@ -101,6 +113,11 @@ export interface TaskService {
     resetBonusEligible?: unknown,
     currentNow?: Date,
   ): TaskInstanceDTO;
+  withdrawTask(
+    id: string,
+    currentNow?: Date,
+  ): { withdrawn: true; id: string; title: string };
+  forceStopTask(id: string, currentNow?: Date): TaskInstanceDTO;
   ensureDailyInstances(dateStr: string): TaskInstanceDTO[];
 }
 
@@ -123,7 +140,27 @@ function mapTemplateRow(row: TaskTemplateRow): TaskTemplateDTO {
   };
 }
 
+function parseSubmittedImageUrls(row: TaskRow): string[] {
+  if (row.submitted_image_urls_json) {
+    try {
+      const parsed = JSON.parse(row.submitted_image_urls_json);
+      if (Array.isArray(parsed)) {
+        const urls = parsed.filter(
+          (item): item is string => typeof item === 'string' && item.trim().length > 0,
+        );
+        if (urls.length > 0) {
+          return urls;
+        }
+      }
+    } catch {
+      // fall back to legacy single-column value
+    }
+  }
+  return row.submitted_image_url ? [row.submitted_image_url] : [];
+}
+
 export function mapTaskRow(row: TaskRow): TaskInstanceDTO {
+  const submittedImageUrls = parseSubmittedImageUrls(row);
   return {
     id: row.id,
     templateId: row.template_id,
@@ -144,7 +181,8 @@ export function mapTaskRow(row: TaskRow): TaskInstanceDTO {
     unbrokenFocus: Boolean(row.unbroken_focus),
     bufferUsed: Boolean(row.buffer_used),
     bufferExpiresAt: row.buffer_expires_at,
-    submittedImageUrl: row.submitted_image_url,
+    submittedImageUrl: row.submitted_image_url ?? submittedImageUrls[0] ?? null,
+    submittedImageUrls,
     submittedNote: row.submitted_note,
     submittedAt: row.submitted_at,
     approvedAt: row.approved_at,
@@ -315,6 +353,22 @@ export function createTaskService(
         updated_at = ?
     WHERE id = ?
   `);
+  const closeOpenFocusSessionsByTaskStmt = db.prepare(
+    'UPDATE focus_sessions SET ended_at = ? WHERE task_id = ? AND ended_at IS NULL',
+  );
+  const deleteTaskByIdStmt = db.prepare('DELETE FROM task_instances WHERE id = ?');
+  const forceStopResetTaskStmt = db.prepare(`
+    UPDATE task_instances
+    SET status = 'pending',
+        buffer_used = 0,
+        buffer_expires_at = NULL,
+        on_time_rare_beads = 0,
+        unbroken_focus = 1,
+        buffer_expired_sent_at = NULL,
+        offscreen_done_sent_at = NULL,
+        updated_at = ?
+    WHERE id = ?
+  `);
 
   function emitTaskChanged(task: TaskInstanceDTO, timestamp: string, message: string) {
     emit({
@@ -326,48 +380,58 @@ export function createTaskService(
     });
   }
 
-  const runEnsureDailyTx = db.transaction((dateStr: string, timestamp: string): TaskInstanceDTO[] => {
-    const templates = selectActiveDailyTemplatesStmt.all() as TaskTemplateRow[];
-    const created: TaskInstanceDTO[] = [];
+  const runEnsureDailyTx = db.transaction(
+    (dateStr: string, currentNow: Date): TaskInstanceDTO[] => {
+      const timestamp = currentNow.toISOString();
+      const isToday = dateStr === getShanghaiDateStr(currentNow);
+      const nowMs = currentNow.getTime();
+      const templates = selectActiveDailyTemplatesStmt.all() as TaskTemplateRow[];
+      const created: TaskInstanceDTO[] = [];
 
-    for (const tpl of templates) {
-      const latestDeadlineAt = parseShanghaiDateTime(dateStr, tpl.latest_deadline_hhmm).toISOString();
-      const plannedStartAt = tpl.suggested_start_hhmm
-        ? parseShanghaiDateTime(dateStr, tpl.suggested_start_hhmm).toISOString()
-        : computeDefaultPlannedStart(latestDeadlineAt, tpl.estimated_minutes);
-      const id = crypto.randomUUID();
-      const info = insertDailyTaskIgnoreStmt.run(
-        id,
-        tpl.id,
-        dateStr,
-        tpl.title,
-        tpl.verification_type,
-        tpl.focus_mode,
-        tpl.timing_semantic,
-        tpl.estimated_minutes,
-        tpl.base_beads,
-        tpl.grace_minutes,
-        plannedStartAt,
-        latestDeadlineAt,
-        tpl.sort_order,
-        timestamp,
-        timestamp,
-      );
-      if (info.changes > 0) {
-        const row = selectTaskByIdStmt.get(id) as TaskRow;
-        created.push(mapTaskRow(row));
+      for (const tpl of templates) {
+        const latestDeadlineDate = parseShanghaiDateTime(dateStr, tpl.latest_deadline_hhmm);
+        if (isToday && latestDeadlineDate.getTime() <= nowMs) {
+          continue;
+        }
+        const latestDeadlineAt = latestDeadlineDate.toISOString();
+        const plannedStartAt = tpl.suggested_start_hhmm
+          ? parseShanghaiDateTime(dateStr, tpl.suggested_start_hhmm).toISOString()
+          : computeDefaultPlannedStart(latestDeadlineAt, tpl.estimated_minutes);
+        const id = crypto.randomUUID();
+        const info = insertDailyTaskIgnoreStmt.run(
+          id,
+          tpl.id,
+          dateStr,
+          tpl.title,
+          tpl.verification_type,
+          tpl.focus_mode,
+          tpl.timing_semantic,
+          tpl.estimated_minutes,
+          tpl.base_beads,
+          tpl.grace_minutes,
+          plannedStartAt,
+          latestDeadlineAt,
+          tpl.sort_order,
+          timestamp,
+          timestamp,
+        );
+        if (info.changes > 0) {
+          const row = selectTaskByIdStmt.get(id) as TaskRow;
+          created.push(mapTaskRow(row));
+        }
       }
-    }
 
-    return created;
-  });
+      return created;
+    },
+  );
 
   function ensureDailyInstances(dateStr: string): TaskInstanceDTO[] {
     if (!isValidDateStr(dateStr)) {
       throw new TaskError(400, '日期格式应为 YYYY-MM-DD');
     }
-    const timestamp = now().toISOString();
-    const created = runEnsureDailyTx(dateStr, timestamp);
+    const currentNow = now();
+    const timestamp = currentNow.toISOString();
+    const created = runEnsureDailyTx(dateStr, currentNow);
     for (const task of created) {
       emitTaskChanged(task, timestamp, `已生成今日任务：${task.title}`);
     }
@@ -489,6 +553,9 @@ export function createTaskService(
     }
 
     let plannedStartAt: string;
+    const hasExplicitStart =
+      (input.plannedStartAt !== undefined && input.plannedStartAt !== null) ||
+      (input.plannedStartHhmm !== undefined && input.plannedStartHhmm !== null);
     if (input.plannedStartAt !== undefined && input.plannedStartAt !== null) {
       plannedStartAt = parseIsoTimestamp(input.plannedStartAt, '计划开始时间');
     } else if (input.plannedStartHhmm !== undefined && input.plannedStartHhmm !== null) {
@@ -498,8 +565,34 @@ export function createTaskService(
       plannedStartAt = computeDefaultPlannedStart(latestDeadlineAt, estimatedMinutes);
     }
 
-    if (Date.parse(plannedStartAt) > Date.parse(latestDeadlineAt)) {
+    const nowMs = currentNow.getTime();
+    const deadlineMs = Date.parse(latestDeadlineAt);
+    if (deadlineMs <= nowMs) {
+      throw new TaskError(400, '最晚截止时间已过，请选择之后的时间');
+    }
+
+    if (hasExplicitStart) {
+      if (Date.parse(plannedStartAt) < nowMs - PAST_START_GRACE_MS) {
+        throw new TaskError(400, '计划开始时间已过，请调整到当前或之后的时间');
+      }
+    } else if (Date.parse(plannedStartAt) < nowMs) {
+      plannedStartAt = currentNow.toISOString();
+    }
+
+    if (Date.parse(plannedStartAt) > deadlineMs) {
       throw new TaskError(400, '计划开始时间不能晚于最晚截止时间');
+    }
+
+    const allowConflict = optionalBoolean(input.allowConflict, false, '忽略时间冲突');
+    if (verificationType !== 'screen_time_screenshot' && !allowConflict) {
+      const sameDayRows = selectTasksByDateStmt.all(scheduledDate) as TaskRow[];
+      const conflicts = findConflictingTasks(sameDayRows, plannedStartAt, estimatedMinutes);
+      if (conflicts.length > 0) {
+        throw new TaskError(409, '任务时间与已有计划重叠，请确认是否调整时间或仍要发布', {
+          code: 'SCHEDULE_CONFLICT',
+          conflicts,
+        });
+      }
     }
 
     const id = crypto.randomUUID();
@@ -674,6 +767,81 @@ export function createTaskService(
     return dto;
   }
 
+  const runWithdrawTx = db.transaction((id: string, timestamp: string) => {
+    const row = selectTaskByIdStmt.get(id) as TaskRow | undefined;
+    if (!row) {
+      throw new TaskError(404, '任务不存在');
+    }
+    const withdrawable = new Set([
+      'pending',
+      'buffer_active',
+      'focusing',
+      'focus_paused',
+      'rework_required',
+    ]);
+    if (!withdrawable.has(row.status)) {
+      throw new TaskError(409, '该任务已提交或已结算，不能撤回');
+    }
+    closeOpenFocusSessionsByTaskStmt.run(timestamp, id);
+    deleteTaskByIdStmt.run(id);
+    return { id: row.id, title: row.title };
+  });
+
+  function withdrawTask(
+    id: string,
+    currentNow: Date = now(),
+  ): { withdrawn: true; id: string; title: string } {
+    const timestamp = currentNow.toISOString();
+    const removed = runWithdrawTx(id, timestamp);
+    emit({
+      type: 'task_withdrawn',
+      timestamp,
+      taskId: removed.id,
+      message: `家长已撤回任务「${removed.title}」`,
+      payload: { taskId: removed.id, title: removed.title },
+    });
+    emit({
+      type: 'child_status_changed',
+      timestamp,
+      taskId: removed.id,
+      message: `家长已撤回任务「${removed.title}」`,
+      payload: { taskId: removed.id, withdrawn: true },
+    });
+    return { withdrawn: true, id: removed.id, title: removed.title };
+  }
+
+  const runForceStopTx = db.transaction((id: string, timestamp: string) => {
+    const row = selectTaskByIdStmt.get(id) as TaskRow | undefined;
+    if (!row) {
+      throw new TaskError(404, '任务不存在');
+    }
+    if (
+      row.status !== 'focusing' &&
+      row.status !== 'focus_paused' &&
+      row.status !== 'buffer_active'
+    ) {
+      throw new TaskError(409, '仅进行中的专注或缓冲任务支持强制停止');
+    }
+    closeOpenFocusSessionsByTaskStmt.run(timestamp, id);
+    forceStopResetTaskStmt.run(timestamp, id);
+    const updated = selectTaskByIdStmt.get(id) as TaskRow;
+    return mapTaskRow(updated);
+  });
+
+  function forceStopTask(id: string, currentNow: Date = now()): TaskInstanceDTO {
+    const timestamp = currentNow.toISOString();
+    const dto = runForceStopTx(id, timestamp);
+    emit({
+      type: 'task_force_stopped',
+      timestamp,
+      taskId: dto.id,
+      message: `家长已停止「${dto.title}」的本次专注，稍后可重新开始`,
+      payload: { task: dto },
+    });
+    emitTaskChanged(dto, timestamp, `家长已停止本次专注：${dto.title}`);
+    return dto;
+  }
+
   return {
     createTemplate,
     listTemplates,
@@ -684,6 +852,8 @@ export function createTaskService(
     listPendingReviewTasks,
     childRescheduleTask,
     parentRescheduleTask,
+    withdrawTask,
+    forceStopTask,
     ensureDailyInstances,
   };
 }

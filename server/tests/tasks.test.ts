@@ -385,6 +385,7 @@ describe('Task creation & child 30-min reschedule lock', () => {
   });
 
   it('includes prior-day rework_required carryover tasks in GET /api/tasks/today', async () => {
+    currentNow = parseShanghaiDateTime('2026-12-24', '14:00');
     const yesterdayTask = await createTaskAsParent({
       title: '昨天的作文',
       verificationType: 'quality_review',
@@ -395,6 +396,7 @@ describe('Task creation & child 30-min reschedule lock', () => {
       scheduledDate: '2026-12-24',
       latestDeadlineAt: parseShanghaiDateTime('2026-12-24', '21:00').toISOString(),
     });
+    currentNow = new Date('2026-12-25T08:00:00.000Z');
 
     db.prepare(
       "UPDATE task_instances SET status = 'rework_required', rework_reason = '字迹需要再工整一些' WHERE id = ?",
@@ -593,6 +595,7 @@ describe('Task creation & child 30-min reschedule lock', () => {
     const unauth = await request(app).get('/api/tasks/pending-review');
     expect(unauth.status).toBe(401);
 
+    currentNow = parseShanghaiDateTime('2026-12-24', '14:00');
     const yesterdayTask = await createTaskAsParent({
       title: '昨日数学练习',
       verificationType: 'quality_review',
@@ -603,6 +606,7 @@ describe('Task creation & child 30-min reschedule lock', () => {
       scheduledDate: '2026-12-24',
       latestDeadlineAt: parseShanghaiDateTime('2026-12-24', '21:00').toISOString(),
     });
+    currentNow = new Date('2026-12-25T08:00:00.000Z');
     const todayPendingReview = await createTaskAsParent({
       title: '今日屏幕截图',
       verificationType: 'screen_time_screenshot',
@@ -715,5 +719,320 @@ describe('Task creation & child 30-min reschedule lock', () => {
       });
     expect(parentResetDefault.status).toBe(200);
     expect(parentResetDefault.body.onTimeBonusEligible).toBe(true);
+  });
+
+  it('rejects ad-hoc tasks with past deadline or start < now-5m, allows within -5m, and clamps omitted default start to now', async () => {
+    currentNow = parseShanghaiDateTime('2026-12-25', '16:00');
+
+    const pastDeadline = await request(app)
+      .post('/api/tasks')
+      .set('Authorization', `Bearer ${parentToken}`)
+      .send({
+        title: '过期截止任务',
+        verificationType: 'quality_review',
+        focusMode: 'desktop_companion',
+        timingSemantic: 'deliverable',
+        estimatedMinutes: 30,
+        baseBeads: 5,
+        latestDeadlineHhmm: '15:59',
+      });
+    expect(pastDeadline.status).toBe(400);
+
+    const pastStart = await request(app)
+      .post('/api/tasks')
+      .set('Authorization', `Bearer ${parentToken}`)
+      .send({
+        title: '过期开始任务',
+        verificationType: 'quality_review',
+        focusMode: 'desktop_companion',
+        timingSemantic: 'deliverable',
+        estimatedMinutes: 30,
+        baseBeads: 5,
+        plannedStartHhmm: '15:50',
+        latestDeadlineHhmm: '18:00',
+      });
+    expect(pastStart.status).toBe(400);
+
+    // Within 5-min grace window (15:56 when now is 16:00) is allowed
+    const graceStart = await request(app)
+      .post('/api/tasks')
+      .set('Authorization', `Bearer ${parentToken}`)
+      .send({
+        title: '马上开始任务',
+        verificationType: 'quality_review',
+        focusMode: 'desktop_companion',
+        timingSemantic: 'deliverable',
+        estimatedMinutes: 20,
+        baseBeads: 4,
+        plannedStartHhmm: '15:56',
+        latestDeadlineHhmm: '17:00',
+      });
+    expect(graceStart.status).toBe(201);
+
+    // Omitted plannedStart when deadline - duration - 60m < now clamps plannedStartAt to now
+    const clamped = await request(app)
+      .post('/api/tasks')
+      .set('Authorization', `Bearer ${parentToken}`)
+      .send({
+        title: '紧急补做任务',
+        verificationType: 'quality_review',
+        focusMode: 'desktop_companion',
+        timingSemantic: 'deliverable',
+        estimatedMinutes: 30,
+        baseBeads: 5,
+        latestDeadlineHhmm: '16:50',
+        allowConflict: true,
+      });
+    expect(clamped.status).toBe(201);
+    expect(clamped.body.plannedStartAt).toBe(currentNow.toISOString());
+  });
+
+  it('skips creating expired today instance when daily template is created after its deadline', async () => {
+    currentNow = parseShanghaiDateTime('2026-12-25', '21:30');
+
+    const tplRes = await request(app)
+      .post('/api/templates')
+      .set('Authorization', `Bearer ${parentToken}`)
+      .send({
+        title: '早起晨读',
+        verificationType: 'habit_checkin',
+        focusMode: 'offscreen_timer',
+        timingSemantic: 'duration_target',
+        estimatedMinutes: 30,
+        baseBeads: 4,
+        suggestedStartHhmm: '08:00',
+        latestDeadlineHhmm: '08:30',
+        isDailyRepeat: true,
+        active: true,
+      });
+    expect(tplRes.status).toBe(201);
+
+    const todayRes = await request(app).get('/api/tasks/today');
+    expect(todayRes.status).toBe(200);
+    expect(todayRes.body.tasks).toHaveLength(0);
+
+    // Next morning at 07:00, rollover/today fetch instantiates it cleanly
+    currentNow = parseShanghaiDateTime('2026-12-26', '07:00');
+    const tomorrowRes = await request(app).get('/api/tasks/today');
+    expect(tomorrowRes.status).toBe(200);
+    expect(tomorrowRes.body.tasks).toHaveLength(1);
+    expect(tomorrowRes.body.tasks[0].title).toBe('早起晨读');
+  });
+
+  it('returns 409 SCHEDULE_CONFLICT on overlapping intervals, ignores adjacent/screenshot/completed tasks, and allows override with allowConflict=true', async () => {
+    currentNow = parseShanghaiDateTime('2026-12-25', '14:00');
+
+    const first = await createTaskAsParent({
+      title: '数学练习',
+      verificationType: 'quality_review',
+      focusMode: 'desktop_companion',
+      timingSemantic: 'deliverable',
+      estimatedMinutes: 30,
+      baseBeads: 6,
+      plannedStartHhmm: '16:00',
+      latestDeadlineHhmm: '18:00',
+    });
+
+    // Adjacent back-to-back (16:30–17:00) must NOT conflict
+    const adjacent = await request(app)
+      .post('/api/tasks')
+      .set('Authorization', `Bearer ${parentToken}`)
+      .send({
+        title: '英语听力',
+        verificationType: 'habit_checkin',
+        focusMode: 'offscreen_timer',
+        timingSemantic: 'duration_target',
+        estimatedMinutes: 30,
+        baseBeads: 4,
+        plannedStartHhmm: '16:30',
+        latestDeadlineHhmm: '18:00',
+      });
+    expect(adjacent.status).toBe(201);
+
+    // screen_time_screenshot overlapping 16:00 must NOT conflict
+    const screenTask = await request(app)
+      .post('/api/tasks')
+      .set('Authorization', `Bearer ${parentToken}`)
+      .send({
+        title: '晚间屏幕截图',
+        verificationType: 'screen_time_screenshot',
+        focusMode: 'offscreen_timer',
+        timingSemantic: 'deliverable',
+        estimatedMinutes: 10,
+        baseBeads: 3,
+        plannedStartHhmm: '16:10',
+        latestDeadlineHhmm: '21:00',
+      });
+    expect(screenTask.status).toBe(201);
+
+    // Overlapping 16:15–16:45 conflicts with BOTH first and adjacent
+    const conflictRes = await request(app)
+      .post('/api/tasks')
+      .set('Authorization', `Bearer ${parentToken}`)
+      .send({
+        title: '科学实验',
+        verificationType: 'quality_review',
+        focusMode: 'desktop_companion',
+        timingSemantic: 'deliverable',
+        estimatedMinutes: 30,
+        baseBeads: 5,
+        plannedStartHhmm: '16:15',
+        latestDeadlineHhmm: '19:00',
+      });
+    expect(conflictRes.status).toBe(409);
+    expect(conflictRes.body.code).toBe('SCHEDULE_CONFLICT');
+    expect(conflictRes.body.conflicts).toHaveLength(2);
+    expect(conflictRes.body.conflicts.map((c: { id: string }) => c.id)).toEqual([
+      first.id,
+      adjacent.body.id,
+    ]);
+
+    // Retrying with allowConflict: true succeeds
+    const overrideRes = await request(app)
+      .post('/api/tasks')
+      .set('Authorization', `Bearer ${parentToken}`)
+      .send({
+        title: '科学实验',
+        verificationType: 'quality_review',
+        focusMode: 'desktop_companion',
+        timingSemantic: 'deliverable',
+        estimatedMinutes: 30,
+        baseBeads: 5,
+        plannedStartHhmm: '16:15',
+        latestDeadlineHhmm: '19:00',
+        allowConflict: true,
+      });
+    expect(overrideRes.status).toBe(201);
+
+    // Completed task does NOT trigger conflict
+    db.prepare("UPDATE task_instances SET status = 'completed' WHERE id = ?").run(first.id);
+    db.prepare("UPDATE task_instances SET status = 'completed' WHERE id = ?").run(overrideRes.body.id);
+    const afterComplete = await request(app)
+      .post('/api/tasks')
+      .set('Authorization', `Bearer ${parentToken}`)
+      .send({
+        title: '新语文背诵',
+        verificationType: 'quality_review',
+        focusMode: 'desktop_companion',
+        timingSemantic: 'deliverable',
+        estimatedMinutes: 20,
+        baseBeads: 4,
+        plannedStartHhmm: '16:00',
+        latestDeadlineHhmm: '17:00',
+      });
+    expect(afterComplete.status).toBe(201);
+  });
+
+  it('allows parent to withdraw unsettled/active tasks, emits task_withdrawn, and blocks withdrawing submitted/completed tasks', async () => {
+    currentNow = parseShanghaiDateTime('2026-12-25', '14:00');
+    const pending = await createTaskAsParent({
+      title: '可撤回待开始',
+      verificationType: 'quality_review',
+      focusMode: 'desktop_companion',
+      timingSemantic: 'deliverable',
+      estimatedMinutes: 20,
+      baseBeads: 4,
+      plannedStartHhmm: '15:00',
+      latestDeadlineHhmm: '17:00',
+    });
+    const focusing = await createTaskAsParent({
+      title: '可撤回进行中',
+      verificationType: 'quality_review',
+      focusMode: 'desktop_companion',
+      timingSemantic: 'deliverable',
+      estimatedMinutes: 20,
+      baseBeads: 4,
+      plannedStartHhmm: '16:00',
+      latestDeadlineHhmm: '18:00',
+    });
+    const settled = await createTaskAsParent({
+      title: '已提交不可撤回',
+      verificationType: 'quality_review',
+      focusMode: 'desktop_companion',
+      timingSemantic: 'deliverable',
+      estimatedMinutes: 20,
+      baseBeads: 4,
+      plannedStartHhmm: '17:00',
+      latestDeadlineHhmm: '19:00',
+    });
+
+    // Unauthorized withdraw rejected
+    const unauth = await request(app).delete(`/api/tasks/${pending.id}`);
+    expect(unauth.status).toBe(401);
+
+    // Start focus on `focusing`
+    await request(app).post(`/api/tasks/${focusing.id}/focus/start`).send();
+    db.prepare("UPDATE task_instances SET status = 'submitted_precredited' WHERE id = ?").run(
+      settled.id,
+    );
+
+    events.length = 0;
+    const delPending = await request(app)
+      .delete(`/api/tasks/${pending.id}`)
+      .set('Authorization', `Bearer ${parentToken}`);
+    expect(delPending.status).toBe(200);
+    expect(delPending.body).toEqual({ withdrawn: true, id: pending.id, title: '可撤回待开始' });
+    expect(events.some((e) => e.type === 'task_withdrawn' && e.taskId === pending.id)).toBe(true);
+
+    const delFocusing = await request(app)
+      .delete(`/api/tasks/${focusing.id}`)
+      .set('Authorization', `Bearer ${parentToken}`);
+    expect(delFocusing.status).toBe(200);
+    const remainingSessions = db
+      .prepare('SELECT COUNT(*) AS cnt FROM focus_sessions WHERE task_id = ?')
+      .get(focusing.id) as { cnt: number };
+    expect(remainingSessions.cnt).toBe(0);
+
+    const delSettled = await request(app)
+      .delete(`/api/tasks/${settled.id}`)
+      .set('Authorization', `Bearer ${parentToken}`);
+    expect(delSettled.status).toBe(409);
+  });
+
+  it('allows parent to force-stop active focusing/buffer tasks, closing session without beads and resetting to pending', async () => {
+    currentNow = parseShanghaiDateTime('2026-12-25', '15:55');
+    const task = await createTaskAsParent({
+      title: '专注中的作业',
+      verificationType: 'quality_review',
+      focusMode: 'desktop_companion',
+      timingSemantic: 'deliverable',
+      estimatedMinutes: 30,
+      baseBeads: 6,
+      plannedStartHhmm: '16:00',
+      latestDeadlineHhmm: '18:00',
+    });
+
+    // Force-stop on pending task rejected with 409
+    const stopPending = await request(app)
+      .post(`/api/tasks/${task.id}/force-stop`)
+      .set('Authorization', `Bearer ${parentToken}`);
+    expect(stopPending.status).toBe(409);
+
+    // Start focus (gets +2 on-time rare beads) then interrupt (>15s) so unbroken_focus = 0
+    await request(app).post(`/api/tasks/${task.id}/focus/start`).send();
+    currentNow = parseShanghaiDateTime('2026-12-25', '16:02');
+    await request(app).post(`/api/tasks/${task.id}/focus/leave`).send({ awaySeconds: 20 });
+
+    events.length = 0;
+    const stopped = await request(app)
+      .post(`/api/tasks/${task.id}/force-stop`)
+      .set('Authorization', `Bearer ${parentToken}`);
+    expect(stopped.status).toBe(200);
+    expect(stopped.body.status).toBe('pending');
+    expect(stopped.body.bufferUsed).toBe(false);
+    expect(stopped.body.bufferExpiresAt).toBeNull();
+    expect(stopped.body.onTimeRareBeads).toBe(0);
+    expect(stopped.body.unbrokenFocus).toBe(true);
+    expect(events.some((e) => e.type === 'task_force_stopped' && e.taskId === task.id)).toBe(true);
+
+    // Open focus session was closed and zero beads granted
+    const openSessions = db
+      .prepare('SELECT COUNT(*) AS cnt FROM focus_sessions WHERE task_id = ? AND ended_at IS NULL')
+      .get(task.id) as { cnt: number };
+    expect(openSessions.cnt).toBe(0);
+    const ledgerCount = db
+      .prepare('SELECT COUNT(*) AS cnt FROM bead_ledger WHERE ref_id = ?')
+      .get(task.id) as { cnt: number };
+    expect(ledgerCount.cnt).toBe(0);
   });
 });

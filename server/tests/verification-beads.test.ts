@@ -36,8 +36,9 @@ describe('Unified bead wallet, Perler canvas, and idempotent verification/rework
         timingSemantic: 'deliverable',
         estimatedMinutes: 20,
         baseBeads: 10,
-        plannedStartAt: parseShanghaiDateTime('2026-12-25', '18:00').toISOString(),
+        plannedStartAt: currentNow.toISOString(),
         latestDeadlineAt: parseShanghaiDateTime('2026-12-25', '21:00').toISOString(),
+        allowConflict: true,
         ...overrides,
       });
     expect(res.status).toBe(201);

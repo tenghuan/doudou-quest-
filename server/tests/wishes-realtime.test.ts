@@ -149,6 +149,7 @@ describe('Wishlist lifecycle, WebSocket hub, Web Push, scheduler, and Asia/Shang
         graceMinutes: 10,
         plannedStartAt: parseShanghaiDateTime('2026-12-25', '18:00').toISOString(),
         latestDeadlineAt: parseShanghaiDateTime('2026-12-25', '21:00').toISOString(),
+        allowConflict: true,
         ...overrides,
       });
     expect(res.status).toBe(201);
@@ -620,20 +621,14 @@ describe('Wishlist lifecycle, WebSocket hub, Web Push, scheduler, and Asia/Shang
   });
 
   it('fires active buffer and offscreen timers carried over from a prior scheduled_date', async () => {
-    // Prime scheduler rollover for 2026-12-26 so active prior-day rows remain in place
-    const day2Now = new Date('2026-12-26T00:01:00+08:00');
-    currentNow = day2Now;
-    await ctx.scheduler.tick(day2Now);
-
-    // Create prior-date (2026-12-25) active buffer task & offscreen focus task
+    // Create prior-date (2026-12-25) active buffer task & offscreen focus task before midnight
+    currentNow = new Date('2026-12-25T23:45:00+08:00');
     const priorBuffer = await createTask({
       title: '跨日缓冲任务',
       scheduledDate: '2026-12-25',
       plannedStartAt: '2026-12-25T23:55:00+08:00',
       latestDeadlineAt: '2026-12-26T01:00:00+08:00',
     });
-    ctx.focusService.activateBuffer(priorBuffer.id, new Date('2026-12-25T23:59:00+08:00'));
-
     const priorOffscreen = await createTask({
       title: '跨日离屏任务',
       scheduledDate: '2026-12-25',
@@ -643,6 +638,16 @@ describe('Wishlist lifecycle, WebSocket hub, Web Push, scheduler, and Asia/Shang
       plannedStartAt: '2026-12-25T23:50:00+08:00',
       latestDeadlineAt: '2026-12-26T01:00:00+08:00',
     });
+
+    // Prime scheduler rollover for 2026-12-26 first, then re-activate carried-over tasks (e.g. reworked prior-day items)
+    const day2Now = new Date('2026-12-26T00:01:00+08:00');
+    currentNow = day2Now;
+    await ctx.scheduler.tick(day2Now);
+    db.prepare("UPDATE task_instances SET status = 'pending' WHERE id IN (?, ?)").run(
+      priorBuffer.id,
+      priorOffscreen.id,
+    );
+    ctx.focusService.activateBuffer(priorBuffer.id, new Date('2026-12-25T23:59:00+08:00'));
     ctx.focusService.startFocus(priorOffscreen.id, new Date('2026-12-25T23:55:00+08:00'));
 
     // At 2026-12-26 00:02:00+08:00 buffer expired (00:02 >= 00:02), offscreen not done yet (7m < 10m)

@@ -4,7 +4,11 @@ import { TaskError, type CreateAdhocTaskInput, type CreateTemplateInput, type Ta
 
 function handleTaskError(res: Response, err: unknown): void {
   if (err instanceof TaskError) {
-    res.status(err.status).json({ error: err.message });
+    res.status(err.status).json({
+      error: err.message,
+      ...(err.code ? { code: err.code } : {}),
+      ...(err.conflicts ? { conflicts: err.conflicts } : {}),
+    });
     return;
   }
   console.error('[tasks]', err);
@@ -68,6 +72,24 @@ export function createTaskRouter(taskService: TaskService, pinAuth: PinAuth): Ro
         body.latestDeadlineAt,
         body.resetBonusEligible,
       );
+      res.status(200).json(task);
+    } catch (err) {
+      handleTaskError(res, err);
+    }
+  });
+
+  router.delete('/:id', pinAuth.requireParent, (req, res) => {
+    try {
+      const result = taskService.withdrawTask(String(req.params.id));
+      res.status(200).json(result);
+    } catch (err) {
+      handleTaskError(res, err);
+    }
+  });
+
+  router.post('/:id/force-stop', pinAuth.requireParent, (req, res) => {
+    try {
+      const task = taskService.forceStopTask(String(req.params.id));
       res.status(200).json(task);
     } catch (err) {
       handleTaskError(res, err);
