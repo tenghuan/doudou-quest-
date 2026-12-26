@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import request from 'supertest';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import type Database from 'better-sqlite3';
+import Database from 'better-sqlite3';
 import type { RealtimeEvent } from '@doudou/shared';
 import { createApp } from '../src/app';
 import { createDb } from '../src/db/client';
@@ -642,5 +642,159 @@ describe('Unified bead wallet, Perler canvas, and idempotent verification/rework
       .send({ title: '合法外链心愿', imageUrl: 'https://example.com/wish.png' });
     expect(okWish.status).toBe(201);
     expect(okWish.body.imageUrl).toBe('https://example.com/wish.png');
+  });
+
+  it('supports multi-photo/screenshot submission (up to 6 images), rejects >6 or unsafe URLs, and replaces images on rework resubmit', async () => {
+    const task = await createTask();
+    await request(app).post(`/api/tasks/${task.id}/focus/start`);
+
+    // > 6 images rejected with 400
+    const tooMany = await request(app)
+      .post(`/api/tasks/${task.id}/submit`)
+      .send({
+        imageUrls: [
+          '/uploads/1.jpg',
+          '/uploads/2.jpg',
+          '/uploads/3.jpg',
+          '/uploads/4.jpg',
+          '/uploads/5.jpg',
+          '/uploads/6.jpg',
+          '/uploads/7.jpg',
+        ],
+      });
+    expect(tooMany.status).toBe(400);
+
+    // Array containing traversal rejected with 400
+    const badArr = await request(app)
+      .post(`/api/tasks/${task.id}/submit`)
+      .send({ imageUrls: ['/uploads/ok.jpg', '/uploads/../secret.jpg'] });
+    expect(badArr.status).toBe(400);
+
+    // 3 valid images succeed
+    const submitRes = await request(app)
+      .post(`/api/tasks/${task.id}/submit`)
+      .send({
+        imageUrls: ['/uploads/a.jpg', '/uploads/b.jpg', '/uploads/c.jpg'],
+        note: '一共写了三页练习册',
+      });
+    expect(submitRes.status).toBe(200);
+    expect(submitRes.body.task.submittedImageUrl).toBe('/uploads/a.jpg');
+    expect(submitRes.body.task.submittedImageUrls).toEqual([
+      '/uploads/a.jpg',
+      '/uploads/b.jpg',
+      '/uploads/c.jpg',
+    ]);
+
+    // Parent requests rework, child resubmits with 2 new images replacing old 3
+    const reworkRes = await request(app)
+      .post(`/api/tasks/${task.id}/rework`)
+      .set('Authorization', `Bearer ${parentToken}`)
+      .send({ reason: '第二页补拍清楚一点' });
+    expect(reworkRes.status).toBe(200);
+
+    const resubmitRes = await request(app)
+      .post(`/api/tasks/${task.id}/submit`)
+      .send({ imageUrls: ['/uploads/new1.jpg', '/uploads/new2.jpg'] });
+    expect(resubmitRes.status).toBe(200);
+    expect(resubmitRes.body.isResubmission).toBe(true);
+    expect(resubmitRes.body.reward).toEqual({ baseBeads: 0, rareBeads: 0, wishPoints: 0 });
+    expect(resubmitRes.body.task.submittedImageUrl).toBe('/uploads/new1.jpg');
+    expect(resubmitRes.body.task.submittedImageUrls).toEqual([
+      '/uploads/new1.jpg',
+      '/uploads/new2.jpg',
+    ]);
+  });
+
+  it('migrates legacy SQLite DB without submitted_image_urls_json and exposes legacy submittedImageUrl inside submittedImageUrls', async () => {
+    const legacyDbPath = path.join(dataDir, 'legacy.db');
+    const rawDb = new Database(legacyDbPath);
+    rawDb.exec(`
+      CREATE TABLE task_instances (
+        id TEXT PRIMARY KEY,
+        template_id TEXT,
+        scheduled_date TEXT NOT NULL,
+        title TEXT NOT NULL,
+        verification_type TEXT NOT NULL,
+        focus_mode TEXT NOT NULL,
+        timing_semantic TEXT NOT NULL,
+        estimated_minutes INTEGER NOT NULL,
+        base_beads INTEGER NOT NULL,
+        grace_minutes INTEGER NOT NULL DEFAULT 10,
+        planned_start_at TEXT NOT NULL,
+        latest_deadline_at TEXT NOT NULL,
+        sort_order INTEGER NOT NULL DEFAULT 0,
+        status TEXT NOT NULL DEFAULT 'pending',
+        on_time_bonus_eligible INTEGER NOT NULL DEFAULT 1,
+        on_time_rare_beads INTEGER NOT NULL DEFAULT 0,
+        unbroken_focus INTEGER NOT NULL DEFAULT 1,
+        buffer_used INTEGER NOT NULL DEFAULT 0,
+        buffer_expires_at TEXT,
+        submitted_image_url TEXT,
+        submitted_note TEXT,
+        submitted_at TEXT,
+        approved_at TEXT,
+        rework_reason TEXT,
+        precredited_base_beads INTEGER NOT NULL DEFAULT 0,
+        precredited_rare_beads INTEGER NOT NULL DEFAULT 0,
+        precredited_wish_points INTEGER NOT NULL DEFAULT 0,
+        rolled_back_wish_points INTEGER NOT NULL DEFAULT 0,
+        prewarn_sent_at TEXT,
+        overdue_sent_at TEXT,
+        buffer_expired_sent_at TEXT,
+        offscreen_done_sent_at TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+    `);
+    rawDb
+      .prepare(
+        `INSERT INTO task_instances (
+          id, scheduled_date, title, verification_type, focus_mode, timing_semantic,
+          estimated_minutes, base_beads, planned_start_at, latest_deadline_at,
+          status, submitted_image_url, submitted_at, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        'legacy-task-1',
+        '2026-12-25',
+        '旧版单图作业',
+        'quality_review',
+        'desktop_companion',
+        'deliverable',
+        20,
+        5,
+        '2026-12-25T10:00:00.000Z',
+        '2026-12-25T13:00:00.000Z',
+        'submitted_precredited',
+        '/uploads/legacy.jpg',
+        '2026-12-25T10:25:00.000Z',
+        '2026-12-25T09:00:00.000Z',
+        '2026-12-25T10:25:00.000Z',
+      );
+    rawDb.close();
+
+    const migratedDb = createDb(legacyDbPath);
+    try {
+      const migratedApp = createApp({
+        db: migratedDb,
+        defaultPin: '2026',
+        now: () => currentNow,
+        dataDir,
+      });
+      const login = await request(migratedApp)
+        .post('/api/auth/parent-login')
+        .send({ pin: '2026', deviceLabel: '妈妈手机' });
+      expect(login.status).toBe(200);
+
+      const pendingRes = await request(migratedApp)
+        .get('/api/tasks/pending-review')
+        .set('Authorization', `Bearer ${login.body.token}`);
+      expect(pendingRes.status).toBe(200);
+      expect(pendingRes.body.tasks).toHaveLength(1);
+      expect(pendingRes.body.tasks[0].submittedImageUrl).toBe('/uploads/legacy.jpg');
+      expect(pendingRes.body.tasks[0].submittedImageUrls).toEqual(['/uploads/legacy.jpg']);
+    } finally {
+      migratedDb.close();
+    }
   });
 });

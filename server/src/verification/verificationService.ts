@@ -25,9 +25,12 @@ interface OpenFocusSessionRow {
   accumulated_seconds: number;
 }
 
+export const MAX_SUBMIT_IMAGES = 6;
+
 export interface SubmitTaskInput {
   note?: unknown;
   imageUrl?: unknown;
+  imageUrls?: unknown;
 }
 
 export interface SubmitTaskResult {
@@ -114,6 +117,29 @@ function parseTaskImageUrl(value: unknown): string | null {
   }
 }
 
+function parseTaskImageUrls(imageUrls: unknown, imageUrl: unknown): string[] {
+  if (imageUrls !== undefined && imageUrls !== null) {
+    if (!Array.isArray(imageUrls)) {
+      throw new VerificationError(400, '图片列表格式无效');
+    }
+    if (imageUrls.length > MAX_SUBMIT_IMAGES) {
+      throw new VerificationError(400, `单次最多上传 ${MAX_SUBMIT_IMAGES} 张照片或截图`);
+    }
+    const parsed: string[] = [];
+    for (const item of imageUrls) {
+      const normalized = parseTaskImageUrl(item);
+      if (!normalized) {
+        throw new VerificationError(400, '图片列表中不能包含空地址');
+      }
+      parsed.push(normalized);
+    }
+    return parsed;
+  }
+
+  const single = parseTaskImageUrl(imageUrl);
+  return single ? [single] : [];
+}
+
 export function createVerificationService(
   db: Database.Database,
   deps: VerificationServiceDeps,
@@ -137,6 +163,7 @@ export function createVerificationService(
     UPDATE task_instances
     SET status = ?,
         submitted_image_url = ?,
+        submitted_image_urls_json = ?,
         submitted_note = ?,
         submitted_at = ?,
         approved_at = ?,
@@ -151,6 +178,7 @@ export function createVerificationService(
     UPDATE task_instances
     SET status = 'submitted_precredited',
         submitted_image_url = ?,
+        submitted_image_urls_json = ?,
         submitted_note = ?,
         submitted_at = ?,
         rework_reason = NULL,
@@ -246,23 +274,32 @@ export function createVerificationService(
       }
 
       const note = normalizeOptionalText(input.note, '打卡备注');
-      const imageUrl = parseTaskImageUrl(input.imageUrl);
+      const imageUrls = parseTaskImageUrls(input.imageUrls, input.imageUrl);
+      const primaryImageUrl = imageUrls[0] ?? null;
+      const imageUrlsJson = imageUrls.length > 0 ? JSON.stringify(imageUrls) : null;
 
-      if (task.verification_type === 'quality_review' && !imageUrl) {
-        throw new VerificationError(400, '请先上传作业完成照片');
+      if (task.verification_type === 'quality_review' && imageUrls.length === 0) {
+        throw new VerificationError(400, '请先上传作业照片或截图');
       }
-      if (task.verification_type === 'screen_time_screenshot' && !imageUrl) {
+      if (task.verification_type === 'screen_time_screenshot' && imageUrls.length === 0) {
         throw new VerificationError(400, '请上传屏幕使用时间截图');
       }
-      if (task.verification_type === 'habit_checkin' && !note && !imageUrl) {
-        throw new VerificationError(400, '请上传打卡照片或填写一句记录');
+      if (task.verification_type === 'habit_checkin' && !note && imageUrls.length === 0) {
+        throw new VerificationError(400, '请上传打卡照片/截图或填写一句记录');
       }
 
       closeOpenFocusSession(task, currentNow);
       const timestamp = currentNow.toISOString();
 
       if (task.status === 'rework_required') {
-        updateTaskResubmitStmt.run(imageUrl, note, timestamp, timestamp, taskId);
+        updateTaskResubmitStmt.run(
+          primaryImageUrl,
+          imageUrlsJson,
+          note,
+          timestamp,
+          timestamp,
+          taskId,
+        );
         const updated = mapTaskRow(requireTask(taskId));
         const wallet = deps.beadWallet.getWallet();
         return {
@@ -314,7 +351,8 @@ export function createVerificationService(
 
       updateTaskFirstSubmitStmt.run(
         nextStatus,
-        imageUrl,
+        primaryImageUrl,
+        imageUrlsJson,
         note,
         timestamp,
         isHabitAutoComplete ? timestamp : null,

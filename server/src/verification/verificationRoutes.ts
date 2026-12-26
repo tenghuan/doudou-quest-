@@ -25,6 +25,7 @@ export function createVerificationRouter(
       const result = verificationService.submitTask(String(req.params.id), {
         note: body.note,
         imageUrl: body.imageUrl,
+        imageUrls: body.imageUrls,
       });
       res.status(200).json(result);
     } catch (err) {
