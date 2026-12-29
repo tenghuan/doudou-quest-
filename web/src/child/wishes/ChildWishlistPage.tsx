@@ -166,7 +166,11 @@ export function ChildWishlistPage() {
     setNotice(null);
     try {
       const res = await api.redeemWish(redeemTarget.id);
-      setWishes((prev) => prev.map((w) => (w.id === res.wish.id ? res.wish : w)));
+      setWishes((prev) =>
+        prev.map((w) =>
+          w.id === res.wish.id ? { ...res.wish, comments: res.wish.comments ?? w.comments } : w,
+        ),
+      );
       setWishPoints(res.wallet.wishPointsBalance);
       setNotice(`已提交「${res.wish.title}」兑现申请，等待家长帮你完成啦～`);
       setRedeemTarget(null);

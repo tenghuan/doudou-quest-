@@ -178,7 +178,11 @@ export function TodayPlanPage() {
     });
     try {
       const updated = await api.activateBuffer(taskId);
-      setTasks((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
+      setTasks((prev) =>
+        prev.map((t) =>
+          t.id === updated.id ? { ...updated, comments: updated.comments ?? t.comments } : t,
+        ),
+      );
       setNowMs(Date.now());
     } catch (err) {
       const msg = err instanceof Error ? err.message : '开启收尾缓冲失败，请稍后重试。';
@@ -191,7 +195,11 @@ export function TodayPlanPage() {
   const handleSaveSchedule = async (taskId: string, plannedStartIso: string) => {
     const updated = await api.rescheduleChildTask(taskId, { plannedStartAt: plannedStartIso });
     clearOverdueTask(taskId);
-    setTasks((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
+    setTasks((prev) =>
+      prev.map((t) =>
+        t.id === updated.id ? { ...updated, comments: updated.comments ?? t.comments } : t,
+      ),
+    );
     setNowMs(Date.now());
   };
 

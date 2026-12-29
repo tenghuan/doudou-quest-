@@ -615,26 +615,32 @@ export function createVerificationService(
     return result;
   }
 
+  const runParentNudgeTx = db.transaction(
+    (taskId: string, message: unknown, currentNow: Date) => {
+      const task = requireTask(taskId);
+      const finalMessage =
+        normalizeOptionalText(message, '提醒内容') ?? '宝贝，记得准备开始这项任务啦～';
+      const timestamp = currentNow.toISOString();
+
+      insertInteractionStmt.run(
+        crypto.randomUUID(),
+        taskId,
+        'parent_nudge',
+        finalMessage,
+        timestamp,
+      );
+      insertTaskCommentStmt.run(crypto.randomUUID(), taskId, 'nudge', finalMessage, timestamp);
+
+      return { dto: mapTaskRow(task), finalMessage, timestamp };
+    },
+  );
+
   function parentNudge(
     taskId: string,
     message?: unknown,
     currentNow: Date = now(),
   ): NudgeTaskResult {
-    const task = requireTask(taskId);
-    const finalMessage =
-      normalizeOptionalText(message, '提醒内容') ?? '宝贝，记得准备开始这项任务啦～';
-    const timestamp = currentNow.toISOString();
-
-    insertInteractionStmt.run(
-      crypto.randomUUID(),
-      taskId,
-      'parent_nudge',
-      finalMessage,
-      timestamp,
-    );
-    insertTaskCommentStmt.run(crypto.randomUUID(), taskId, 'nudge', finalMessage, timestamp);
-
-    const dto = mapTaskRow(task);
+    const { dto, finalMessage, timestamp } = runParentNudgeTx(taskId, message, currentNow);
     emit({
       type: 'parent_nudge',
       timestamp,

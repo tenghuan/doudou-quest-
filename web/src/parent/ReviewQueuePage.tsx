@@ -94,6 +94,7 @@ export function PhotoLightbox({
     moved: boolean;
   } | null>(null);
   const lastTapRef = useRef<number>(0);
+  const lastTouchToggleAtRef = useRef<number>(0);
 
   const getStageSize = useCallback(() => {
     const rect = stageRef.current?.getBoundingClientRect();
@@ -199,9 +200,10 @@ export function PhotoLightbox({
       return;
     }
     if (e.touches.length === 0) {
+      const now = Date.now();
       if (panRef.current && !panRef.current.moved) {
-        const now = Date.now();
         if (now - lastTapRef.current > 0 && now - lastTapRef.current < 300) {
+          lastTouchToggleAtRef.current = now;
           if (scale > MIN_ZOOM_SCALE) {
             resetZoom();
           } else {
@@ -217,6 +219,9 @@ export function PhotoLightbox({
   };
 
   const handleDoubleClick = () => {
+    if (Date.now() - lastTouchToggleAtRef.current < 500) {
+      return;
+    }
     if (scale > MIN_ZOOM_SCALE) {
       resetZoom();
     } else {
@@ -463,7 +468,11 @@ export function ReviewQueuePage() {
         task.id,
         praise ? { praise: true, message: '验收通过，写得很认真！' } : { praise: false },
       );
-      setTasks((prev) => prev.map((t) => (t.id === res.task.id ? res.task : t)));
+      setTasks((prev) =>
+        prev.map((t) =>
+          t.id === res.task.id ? { ...res.task, comments: res.task.comments ?? t.comments } : t,
+        ),
+      );
       setPendingReviewList((prev) => prev.filter((t) => t.id !== res.task.id));
       setFeedback(
         praise && res.praiseGranted
@@ -501,7 +510,11 @@ export function ReviewQueuePage() {
     });
     try {
       const res = await api.reworkTask(token, task.id, reason);
-      setTasks((prev) => prev.map((t) => (t.id === res.task.id ? res.task : t)));
+      setTasks((prev) =>
+        prev.map((t) =>
+          t.id === res.task.id ? { ...res.task, comments: res.task.comments ?? t.comments } : t,
+        ),
+      );
       setPendingReviewList((prev) => prev.filter((t) => t.id !== res.task.id));
       setReworkOpenId(null);
       setReworkReasons((prev) => {

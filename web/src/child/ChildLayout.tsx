@@ -72,6 +72,7 @@ const REFRESH_EVENT_TYPES = new Set<RealtimeEventType>([
   'task_force_stopped',
   'comment_added',
   'wish_updated',
+  'wish_redeem_requested',
   'parent_praise',
   'parent_nudge',
 ]);

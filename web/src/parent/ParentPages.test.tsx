@@ -1560,5 +1560,14 @@ describe('Parent UI workflows', () => {
     fireEvent.click(within(lightbox).getByRole('button', { name: '下一张' }));
     expect(resetBtn).toHaveTextContent('100%');
     expect(within(lightbox).getByRole('img')).toHaveAttribute('src', '/uploads/z2.jpg');
+
+    // Real touch double-tap followed by browser synthetic dblclick must stay at 250% (not bounce back to 100%)
+    fireEvent.touchStart(stage, { touches: [{ clientX: 180, clientY: 250 }] });
+    fireEvent.touchEnd(stage, { touches: [] });
+    vi.advanceTimersByTime(100);
+    fireEvent.touchStart(stage, { touches: [{ clientX: 180, clientY: 250 }] });
+    fireEvent.touchEnd(stage, { touches: [] });
+    fireEvent.doubleClick(stage);
+    expect(resetBtn).toHaveTextContent('250%');
   });
 });

@@ -695,4 +695,64 @@ describe('Perler-bead canvas and child wishlist UI', () => {
       await within(card).findByText('好耶，我会加油攒积分！', { selector: 'p' }),
     ).toBeInTheDocument();
   });
+
+  it('preserves existing wish comments when redeemWish response omits comments', async () => {
+    const wishWithComments = makeWish({
+      id: 'wish-redeem-keep',
+      title: '奶油风手账胶带',
+      status: 'approved',
+      costPoints: 20,
+      comments: [
+        {
+          id: 'c-keep-1',
+          targetType: 'wish',
+          targetId: 'wish-redeem-keep',
+          authorRole: 'parent',
+          kind: 'wish_review',
+          content: '攒够 20 分就立刻安排！',
+          createdAt: '2026-12-25T10:30:00+08:00',
+        },
+      ],
+    });
+
+    vi.spyOn(api, 'getWishes').mockResolvedValue({
+      wishes: [wishWithComments],
+      pinnedWish: wishWithComments,
+      wishPoints: 25,
+    } satisfies ListWishesResponse);
+
+    const { comments: _omitted, ...wishWithoutComments } = wishWithComments;
+    vi.spyOn(api, 'redeemWish').mockResolvedValue({
+      wish: {
+        ...wishWithoutComments,
+        status: 'redeem_requested',
+        isPinned: false,
+        redeemedAt: '2026-12-25T18:00:00+08:00',
+      },
+      wallet: {
+        totalBaseBeadsEarned: 10,
+        totalRareBeadsEarned: 2,
+        placedBaseBeads: 0,
+        placedRareBeads: 0,
+        availableBaseBeads: 10,
+        availableRareBeads: 2,
+        totalWishPointsEarned: 25,
+        spentWishPoints: 20,
+        rolledBackWishPoints: 0,
+        wishPointsBalance: 5,
+      },
+    });
+
+    renderWishesRoute();
+    const card = await screen.findByTestId('wish-card-wish-redeem-keep');
+    expect(within(card).getByText('攒够 20 分就立刻安排！')).toBeInTheDocument();
+
+    fireEvent.click(within(card).getByRole('button', { name: '一键申请兑现' }));
+    const confirmDialog = screen.getByRole('dialog', { name: '确认申请兑现' });
+    fireEvent.click(within(confirmDialog).getByRole('button', { name: '确认申请' }));
+
+    // Verify wish transitions to 等待家长兑现 AND preserves existing comments
+    expect(await within(card).findByText('等待家长兑现')).toBeInTheDocument();
+    expect(within(card).getByText('攒够 20 分就立刻安排！')).toBeInTheDocument();
+  });
 });

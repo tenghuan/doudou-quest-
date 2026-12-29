@@ -357,4 +357,62 @@ describe('Unified task & wish comments, legacy backfill, auth separation, and re
     ).cnt;
     expect(afterCount).toBe(0);
   });
+
+  it('wraps parentReviewWish and parentNudge with comment insertion in atomic transactions', async () => {
+    const wishRes = await request(app)
+      .post('/api/wishes')
+      .send({ title: '原子性测试心愿' });
+    const wishId = wishRes.body.id as string;
+
+    const taskRes = await request(app)
+      .post('/api/tasks')
+      .set('Authorization', `Bearer ${parentToken}`)
+      .send({
+        title: '原子性测试任务',
+        verificationType: 'habit_checkin',
+        focusMode: 'offscreen_timer',
+        timingSemantic: 'duration_target',
+        estimatedMinutes: 15,
+        baseBeads: 2,
+        plannedStartHhmm: '17:00',
+        latestDeadlineHhmm: '19:00',
+      });
+    const taskId = taskRes.body.id as string;
+
+    // Force comments insert to fail so non-transactional writes would leave partial DB state
+    db.exec(`
+      CREATE TRIGGER fail_comments_insert
+      BEFORE INSERT ON comments
+      BEGIN
+        SELECT RAISE(ABORT, 'simulated comment write failure');
+      END;
+    `);
+
+    const reviewRes = await request(app)
+      .post(`/api/wishes/${wishId}/review`)
+      .set('Authorization', `Bearer ${parentToken}`)
+      .send({ action: 'approve', costPoints: 30, parentNote: '通过留言' });
+    expect(reviewRes.status).toBe(500);
+
+    const nudgeRes = await request(app)
+      .post(`/api/tasks/${taskId}/nudge`)
+      .set('Authorization', `Bearer ${parentToken}`)
+      .send({ message: '提醒一下' });
+    expect(nudgeRes.status).toBe(500);
+
+    db.exec('DROP TRIGGER fail_comments_insert');
+
+    const wishRow = db
+      .prepare('SELECT status, parent_note FROM wishes WHERE id = ?')
+      .get(wishId) as { status: string; parent_note: string | null };
+    expect(wishRow.status).toBe('pending_review');
+    expect(wishRow.parent_note).toBeNull();
+
+    const nudgeCount = (
+      db
+        .prepare("SELECT COUNT(*) AS cnt FROM interaction_events WHERE task_id = ? AND event_type = 'parent_nudge'")
+        .get(taskId) as { cnt: number }
+    ).cnt;
+    expect(nudgeCount).toBe(0);
+  });
 });

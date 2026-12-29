@@ -204,51 +204,58 @@ export function createWishService(
     return wish;
   }
 
+  const runParentReviewWishTx = db.transaction(
+    (id: string, input: ReviewWishInput, currentNow: Date): WishDTO => {
+      const row = requireWish(id);
+      const action = input.action;
+      const parentNote = normalizeOptionalText(input.parentNote, '家长留言');
+      const timestamp = currentNow.toISOString();
+
+      if (action === 'approve') {
+        if (row.status !== 'pending_review' && row.status !== 'returned') {
+          throw new WishError(409, '仅待审核或已退回的心愿可以审核通过');
+        }
+        if (
+          typeof input.costPoints !== 'number' ||
+          !Number.isInteger(input.costPoints) ||
+          input.costPoints <= 0
+        ) {
+          throw new WishError(400, '所需积分必须是正整数');
+        }
+        updateApproveWishStmt.run(input.costPoints, parentNote, timestamp, id);
+      } else if (action === 'return') {
+        if (row.status !== 'pending_review') {
+          throw new WishError(409, '仅待审核的心愿可以退回沟通');
+        }
+        if (!parentNote) {
+          throw new WishError(400, '退回心愿时请填写家长留言');
+        }
+        updateReturnWishStmt.run(parentNote, timestamp, id);
+      } else {
+        throw new WishError(400, '审核动作无效，仅支持 approve 或 return');
+      }
+
+      if (parentNote) {
+        insertWishCommentStmt.run(crypto.randomUUID(), id, parentNote, timestamp);
+      }
+
+      return mapWishRow(requireWish(id));
+    },
+  );
+
   function parentReviewWish(
     id: string,
     input: ReviewWishInput,
     currentNow: Date = now(),
   ): WishDTO {
-    const row = requireWish(id);
-    const action = input.action;
-    const parentNote = normalizeOptionalText(input.parentNote, '家长留言');
+    const wish = runParentReviewWishTx(id, input, currentNow);
     const timestamp = currentNow.toISOString();
-
-    if (action === 'approve') {
-      if (row.status !== 'pending_review' && row.status !== 'returned') {
-        throw new WishError(409, '仅待审核或已退回的心愿可以审核通过');
-      }
-      if (
-        typeof input.costPoints !== 'number' ||
-        !Number.isInteger(input.costPoints) ||
-        input.costPoints <= 0
-      ) {
-        throw new WishError(400, '所需积分必须是正整数');
-      }
-      updateApproveWishStmt.run(input.costPoints, parentNote, timestamp, id);
-    } else if (action === 'return') {
-      if (row.status !== 'pending_review') {
-        throw new WishError(409, '仅待审核的心愿可以退回沟通');
-      }
-      if (!parentNote) {
-        throw new WishError(400, '退回心愿时请填写家长留言');
-      }
-      updateReturnWishStmt.run(parentNote, timestamp, id);
-    } else {
-      throw new WishError(400, '审核动作无效，仅支持 approve 或 return');
-    }
-
-    if (parentNote) {
-      insertWishCommentStmt.run(crypto.randomUUID(), id, parentNote, timestamp);
-    }
-
-    const wish = mapWishRow(requireWish(id));
     emit({
       type: 'wish_updated',
       timestamp,
       wishId: wish.id,
       message:
-        action === 'approve'
+        input.action === 'approve'
           ? `心愿已通过审核：${wish.title}（${wish.costPoints} 积分）`
           : `家长回复了心愿：${wish.title}`,
       payload: { wish },

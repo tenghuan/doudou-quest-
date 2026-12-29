@@ -137,7 +137,11 @@ export function ParentWishPage() {
         costPoints: parsedPoints,
         ...(trimmedNote ? { parentNote: trimmedNote } : {}),
       });
-      setWishes((prev) => prev.map((w) => (w.id === updated.id ? updated : w)));
+      setWishes((prev) =>
+        prev.map((w) =>
+          w.id === updated.id ? { ...updated, comments: updated.comments ?? w.comments } : w,
+        ),
+      );
       setFeedback(`已通过「${wish.title}」并定价 ${parsedPoints} 心愿积分`);
       refreshAll();
     } catch (err) {
@@ -167,7 +171,11 @@ export function ParentWishPage() {
         action: 'return',
         parentNote: trimmedNote,
       });
-      setWishes((prev) => prev.map((w) => (w.id === updated.id ? updated : w)));
+      setWishes((prev) =>
+        prev.map((w) =>
+          w.id === updated.id ? { ...updated, comments: updated.comments ?? w.comments } : w,
+        ),
+      );
       setFeedback(`已退回「${wish.title}」并留言给孩子`);
       refreshAll();
     } catch (err) {
@@ -186,7 +194,11 @@ export function ParentWishPage() {
     setFeedback(null);
     try {
       const updated = await api.fulfillWish(token, wish.id);
-      setWishes((prev) => prev.map((w) => (w.id === updated.id ? updated : w)));
+      setWishes((prev) =>
+        prev.map((w) =>
+          w.id === updated.id ? { ...updated, comments: updated.comments ?? w.comments } : w,
+        ),
+      );
       setFeedback(`已确认线下兑现「${wish.title}」！`);
       refreshAll();
     } catch (err) {
