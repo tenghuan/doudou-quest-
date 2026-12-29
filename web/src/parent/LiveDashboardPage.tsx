@@ -18,6 +18,7 @@ import {
   X,
 } from 'lucide-react';
 import type { TaskInstanceDTO, TaskStatus } from '@doudou/shared';
+import { CommentThread } from '../components/CommentThread';
 import { api } from '../lib/api';
 import {
   FOCUS_MODE_LABELS,
@@ -772,6 +773,12 @@ export function LiveDashboardPage() {
               {task.reworkReason ? (
                 <p className="mt-1 text-xs text-ink-muted">{task.reworkReason}</p>
               ) : null}
+              <CommentThread
+                comments={task.comments}
+                role="parent"
+                targetType="task"
+                onSubmit={(content) => api.addParentTaskComment(token, task.id, content)}
+              />
             </div>
           ))}
         </section>
@@ -931,6 +938,13 @@ export function LiveDashboardPage() {
                       ))}
                     </div>
                   ) : null}
+
+                  <CommentThread
+                    comments={task.comments}
+                    role="parent"
+                    targetType="task"
+                    onSubmit={(content) => api.addParentTaskComment(token, task.id, content)}
+                  />
                 </article>
               );
             })}

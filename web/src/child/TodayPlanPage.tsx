@@ -15,6 +15,7 @@ import {
   Timer,
 } from 'lucide-react';
 import type { BeadWalletDTO, TaskInstanceDTO, WishDTO } from '@doudou/shared';
+import { CommentThread } from '../components/CommentThread';
 import { api } from '../lib/api';
 import { BufferPromptCard } from './BufferPromptCard';
 import { useChildRealtime } from './ChildLayout';
@@ -323,8 +324,9 @@ export function TodayPlanPage() {
               return (
                 <div
                   key={task.id}
-                  className="flex flex-col gap-3 rounded-2xl border border-amber-soft-deep/40 bg-paper p-3.5 sm:flex-row sm:items-center sm:justify-between"
+                  className="rounded-2xl border border-amber-soft-deep/40 bg-paper p-3.5"
                 >
+                  <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                   <div className="min-w-0 flex-1 space-y-1">
                     <div className="flex flex-wrap items-center gap-2">
                       <h3 className="text-sm font-semibold text-ink">{task.title}</h3>
@@ -351,6 +353,13 @@ export function TodayPlanPage() {
                     <span>去补交照片</span>
                   </Link>
                 </div>
+                <CommentThread
+                  comments={task.comments}
+                  role="child"
+                  targetType="task"
+                  onSubmit={(content) => api.addChildTaskComment(task.id, content)}
+                />
+              </div>
               );
             })}
           </div>
@@ -511,6 +520,13 @@ export function TodayPlanPage() {
                       error={bufferErrors[task.id] ?? null}
                     />
                   ) : null}
+
+                  <CommentThread
+                    comments={task.comments}
+                    role="child"
+                    targetType="task"
+                    onSubmit={(content) => api.addChildTaskComment(task.id, content)}
+                  />
                 </article>
               );
             })}

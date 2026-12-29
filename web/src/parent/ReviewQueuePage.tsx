@@ -15,6 +15,7 @@ import {
   ZoomIn,
 } from 'lucide-react';
 import type { TaskInstanceDTO } from '@doudou/shared';
+import { CommentThread } from '../components/CommentThread';
 import { api } from '../lib/api';
 import {
   VERIFICATION_LABELS,
@@ -608,6 +609,13 @@ export function ReviewQueuePage() {
                     </div>
                   </div>
                 ) : null}
+
+                <CommentThread
+                  comments={task.comments}
+                  role="parent"
+                  targetType="task"
+                  onSubmit={(content) => api.addParentTaskComment(token, task.id, content)}
+                />
               </article>
             );
           })}
@@ -720,6 +728,13 @@ export function ReviewQueuePage() {
                         ))}
                       </div>
                     ) : null}
+
+                    <CommentThread
+                      comments={task.comments}
+                      role="parent"
+                      targetType="task"
+                      onSubmit={(content) => api.addParentTaskComment(token, task.id, content)}
+                    />
                   </div>
                 );
               })

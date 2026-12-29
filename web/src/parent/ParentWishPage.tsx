@@ -11,6 +11,7 @@ import {
   ZoomIn,
 } from 'lucide-react';
 import type { WishDTO } from '@doudou/shared';
+import { CommentThread } from '../components/CommentThread';
 import { api } from '../lib/api';
 import { SHANGHAI_TIME_ZONE, formatShanghaiDateLabel } from '../child/childTime';
 import { useParentAuth } from './ParentAuthGate';
@@ -302,6 +303,13 @@ export function ParentWishPage() {
                 )}
                 <span>确认已线下兑现</span>
               </button>
+
+              <CommentThread
+                comments={wish.comments}
+                role="parent"
+                targetType="wish"
+                onSubmit={(content) => api.addParentWishComment(token, wish.id, content)}
+              />
             </article>
           ))}
         </section>
@@ -420,6 +428,13 @@ export function ParentWishPage() {
                     </button>
                   </div>
                 </div>
+
+                <CommentThread
+                  comments={wish.comments}
+                  role="parent"
+                  targetType="wish"
+                  onSubmit={(content) => api.addParentWishComment(token, wish.id, content)}
+                />
               </article>
             );
           })
@@ -479,6 +494,13 @@ export function ParentWishPage() {
                       家长留言：{wish.parentNote}
                     </p>
                   ) : null}
+
+                  <CommentThread
+                    comments={wish.comments}
+                    role="parent"
+                    targetType="wish"
+                    onSubmit={(content) => api.addParentWishComment(token, wish.id, content)}
+                  />
                 </article>
               );
             })}

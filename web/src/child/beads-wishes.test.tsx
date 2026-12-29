@@ -646,4 +646,53 @@ describe('Perler-bead canvas and child wishlist UI', () => {
       }
     }
   });
+
+  it('displays parent review comments on wish cards and lets child reply via api.addChildWishComment', async () => {
+    const wishWithComment = makeWish({
+      id: 'wish-chat',
+      title: '淡紫色拼豆礼盒',
+      status: 'approved',
+      costPoints: 40,
+      parentNote: '寒假完成目标就安排！',
+      comments: [
+        {
+          id: 'wc-1',
+          targetType: 'wish',
+          targetId: 'wish-chat',
+          authorRole: 'parent',
+          kind: 'wish_review',
+          content: '寒假完成目标就安排！',
+          createdAt: '2026-12-25T11:00:00+08:00',
+        },
+      ],
+    });
+
+    vi.spyOn(api, 'getWishes').mockResolvedValue({
+      wishes: [wishWithComment],
+      pinnedWish: wishWithComment,
+      wishPoints: 20,
+    } satisfies ListWishesResponse);
+
+    const wishReplySpy = vi.spyOn(api, 'addChildWishComment').mockResolvedValue({
+      id: 'wc-2',
+      targetType: 'wish',
+      targetId: 'wish-chat',
+      authorRole: 'child',
+      kind: 'reply',
+      content: '好耶，我会加油攒积分！',
+      createdAt: '2026-12-25T11:05:00+08:00',
+    });
+
+    renderWishesRoute();
+    const card = await screen.findByTestId('wish-card-wish-chat');
+    fireEvent.click(within(card).getByRole('button', { name: '回复' }));
+    fireEvent.click(within(card).getByRole('button', { name: '好耶，我会加油攒积分！' }));
+
+    await waitFor(() => {
+      expect(wishReplySpy).toHaveBeenCalledWith('wish-chat', '好耶，我会加油攒积分！');
+    });
+    expect(
+      await within(card).findByText('好耶，我会加油攒积分！', { selector: 'p' }),
+    ).toBeInTheDocument();
+  });
 });

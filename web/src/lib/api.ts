@@ -1,6 +1,7 @@
 import type {
   BeadWalletDTO,
   CanvasProgressDTO,
+  CommentDTO,
   FocusMode,
   FocusSessionDTO,
   LiveStatusDTO,
@@ -478,6 +479,30 @@ export const api = {
     requestJson<WishDTO>(
       `/api/wishes/${encodeURIComponent(wishId)}/fulfill`,
       { method: 'POST' },
+      token,
+    ),
+
+  // Parent-Child Comments
+  addChildTaskComment: (taskId: string, content: string) =>
+    requestJson<CommentDTO>(
+      `/api/tasks/${encodeURIComponent(taskId)}/child-comments`,
+      { method: 'POST', body: JSON.stringify({ content }) },
+    ),
+  addParentTaskComment: (token: string, taskId: string, content: string) =>
+    requestJson<CommentDTO>(
+      `/api/tasks/${encodeURIComponent(taskId)}/parent-comments`,
+      { method: 'POST', body: JSON.stringify({ content }) },
+      token,
+    ),
+  addChildWishComment: (wishId: string, content: string) =>
+    requestJson<CommentDTO>(
+      `/api/wishes/${encodeURIComponent(wishId)}/child-comments`,
+      { method: 'POST', body: JSON.stringify({ content }) },
+    ),
+  addParentWishComment: (token: string, wishId: string, content: string) =>
+    requestJson<CommentDTO>(
+      `/api/wishes/${encodeURIComponent(wishId)}/parent-comments`,
+      { method: 'POST', body: JSON.stringify({ content }) },
       token,
     ),
 };

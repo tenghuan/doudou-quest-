@@ -1282,4 +1282,157 @@ describe('Parent UI workflows', () => {
     expect(within(todayCard).queryByRole('button', { name: '撤回' })).not.toBeInTheDocument();
     expect(within(oldCard).queryByRole('button', { name: '撤回' })).not.toBeInTheDocument();
   });
+
+  it('LiveDashboardPage & ParentWishPage render child replies, allow parent replies, and ParentLayout toasts only child comment_added events', async () => {
+    window.localStorage.setItem(PARENT_TOKEN_STORAGE_KEY, 'tok-parent');
+    vi.spyOn(api, 'checkParentAuth').mockResolvedValue({ ok: true, deviceLabel: '家长小米手机' });
+
+    const taskWithChildReply = makeTask({
+      id: 't-parent-chat',
+      title: '语文默写',
+      status: 'completed',
+      comments: [
+        {
+          id: 'tc-1',
+          targetType: 'task',
+          targetId: 't-parent-chat',
+          authorRole: 'child',
+          kind: 'reply',
+          content: '妈妈我写完啦，谢谢夸夸！',
+          createdAt: '2026-12-25T16:10:00+08:00',
+        },
+      ],
+    });
+    vi.spyOn(api, 'getTodayTasks').mockResolvedValue({
+      date: '2026-12-25',
+      tasks: [taskWithChildReply],
+      reworkTasks: [],
+    });
+
+    const parentTaskReplySpy = vi.spyOn(api, 'addParentTaskComment').mockResolvedValue({
+      id: 'tc-2',
+      targetType: 'task',
+      targetId: 't-parent-chat',
+      authorRole: 'parent',
+      kind: 'reply',
+      content: '晚上奖励一起拼豆！',
+      createdAt: '2026-12-25T16:12:00+08:00',
+    });
+
+    renderParentApp('/parent');
+    const taskCard = await screen.findByTestId('parent-task-t-parent-chat');
+    expect(within(taskCard).getByText('妈妈我写完啦，谢谢夸夸！')).toBeInTheDocument();
+
+    fireEvent.click(within(taskCard).getByRole('button', { name: '回复' }));
+    fireEvent.change(within(taskCard).getByPlaceholderText(/写一句回复/), {
+      target: { value: '晚上奖励一起拼豆！' },
+    });
+    fireEvent.click(within(taskCard).getByRole('button', { name: '发送' }));
+
+    await waitFor(() => {
+      expect(parentTaskReplySpy).toHaveBeenCalledWith(
+        'tok-parent',
+        't-parent-chat',
+        '晚上奖励一起拼豆！',
+      );
+    });
+
+    // WS comment_added from parent must NOT toast parent
+    act(() => {
+      emitWsEvent({
+        type: 'comment_added',
+        timestamp: '2026-12-25T16:13:00+08:00',
+        taskId: 't-parent-chat',
+        message: '家长回复了「语文默写」：我自己的回复',
+        payload: {
+          targetType: 'task',
+          targetId: 't-parent-chat',
+          comment: {
+            id: 'tc-self',
+            targetType: 'task',
+            targetId: 't-parent-chat',
+            authorRole: 'parent',
+            kind: 'reply',
+            content: '我自己的回复',
+            createdAt: '2026-12-25T16:13:00+08:00',
+          },
+        },
+      });
+    });
+    expect(screen.queryByText('家长回复了「语文默写」：我自己的回复')).not.toBeInTheDocument();
+
+    // WS comment_added from child MUST toast parent
+    act(() => {
+      emitWsEvent({
+        type: 'comment_added',
+        timestamp: '2026-12-25T16:14:00+08:00',
+        taskId: 't-parent-chat',
+        message: '孩子回复了「语文默写」：太棒啦！',
+        payload: {
+          targetType: 'task',
+          targetId: 't-parent-chat',
+          comment: {
+            id: 'tc-child2',
+            targetType: 'task',
+            targetId: 't-parent-chat',
+            authorRole: 'child',
+            kind: 'reply',
+            content: '太棒啦！',
+            createdAt: '2026-12-25T16:14:00+08:00',
+          },
+        },
+      });
+    });
+    expect(await screen.findByText('孩子回复了「语文默写」：太棒啦！')).toBeInTheDocument();
+
+    // Also verify ParentWishPage reply
+    cleanup();
+    const wishWithReply = makeWish({
+      id: 'w-parent-chat',
+      title: '周末猫咖',
+      status: 'approved',
+      costPoints: 35,
+      comments: [
+        {
+          id: 'wc-1',
+          targetType: 'wish',
+          targetId: 'w-parent-chat',
+          authorRole: 'child',
+          kind: 'reply',
+          content: '我快攒够积分啦！',
+          createdAt: '2026-12-25T16:15:00+08:00',
+        },
+      ],
+    });
+    vi.spyOn(api, 'getWishes').mockResolvedValue({
+      wishes: [wishWithReply],
+      pinnedWish: null,
+      wishPoints: 30,
+    });
+    const parentWishReplySpy = vi.spyOn(api, 'addParentWishComment').mockResolvedValue({
+      id: 'wc-2',
+      targetType: 'wish',
+      targetId: 'w-parent-chat',
+      authorRole: 'parent',
+      kind: 'reply',
+      content: '差 5 分就出发！',
+      createdAt: '2026-12-25T16:16:00+08:00',
+    });
+
+    renderParentApp('/parent/wishes');
+    expect(await screen.findByText('我快攒够积分啦！')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '回复' }));
+    fireEvent.change(screen.getByPlaceholderText(/写一句回复/), {
+      target: { value: '差 5 分就出发！' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: '发送' }));
+
+    await waitFor(() => {
+      expect(parentWishReplySpy).toHaveBeenCalledWith(
+        'tok-parent',
+        'w-parent-chat',
+        '差 5 分就出发！',
+      );
+    });
+  });
 });

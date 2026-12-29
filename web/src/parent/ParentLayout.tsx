@@ -59,6 +59,7 @@ const REFRESH_EVENT_TYPES = new Set<RealtimeEventType>([
   'task_rework_required',
   'task_withdrawn',
   'task_force_stopped',
+  'comment_added',
   'wish_created',
   'wish_updated',
   'wish_redeem_requested',
@@ -123,6 +124,17 @@ function buildParentToast(event: RealtimeEvent): ToastItem | null {
         title: '孩子启用了 3 分钟缓冲',
         message: event.message?.trim() || '正在收尾准备开始任务',
       };
+    case 'comment_added': {
+      const comment = event.payload?.comment as { authorRole?: string } | undefined;
+      if (comment?.authorRole !== 'child') {
+        return null;
+      }
+      return {
+        id,
+        title: '孩子发来新回复',
+        message: event.message?.trim() || '孩子回复了你的留言',
+      };
+    }
     default:
       return null;
   }

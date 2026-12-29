@@ -615,4 +615,130 @@ describe('Child TodayPlanPage', () => {
       expect(getTodaySpy.mock.calls.length).toBeGreaterThan(callsBeforeFail);
     });
   });
+
+  it('renders parent comments on task cards, lets child quick-reply and custom-reply, and toasts only parent comment_added events', async () => {
+    const taskWithComments = makeTask({
+      id: 't-chat',
+      title: '数学同步练习',
+      status: 'completed',
+      comments: [
+        {
+          id: 'c-1',
+          targetType: 'task',
+          targetId: 't-chat',
+          authorRole: 'parent',
+          kind: 'praise',
+          content: '今天字写得很工整，赞！',
+          createdAt: '2026-12-25T16:05:00+08:00',
+        },
+      ],
+    });
+
+    vi.spyOn(api, 'getTodayTasks').mockResolvedValue({
+      date: '2026-12-25',
+      tasks: [taskWithComments],
+      reworkTasks: [],
+    });
+    vi.spyOn(api, 'getWishes').mockResolvedValue({
+      wishes: [],
+      pinnedWish: null,
+      wishPoints: 10,
+    });
+    vi.spyOn(api, 'getBeadState').mockResolvedValue(makeCanvasState());
+
+    const replySpy = vi
+      .spyOn(api, 'addChildTaskComment')
+      .mockResolvedValueOnce({
+        id: 'c-2',
+        targetType: 'task',
+        targetId: 't-chat',
+        authorRole: 'child',
+        kind: 'reply',
+        content: '谢谢爸爸妈妈！',
+        createdAt: '2026-12-25T16:06:00+08:00',
+      })
+      .mockResolvedValueOnce({
+        id: 'c-3',
+        targetType: 'task',
+        targetId: 't-chat',
+        authorRole: 'child',
+        kind: 'reply',
+        content: '明天也会认真写',
+        createdAt: '2026-12-25T16:07:00+08:00',
+      });
+
+    renderChildApp();
+    const card = await screen.findByTestId('task-card-t-chat');
+    expect(within(card).getByText('今天字写得很工整，赞！')).toBeInTheDocument();
+
+    // Open reply panel and tap quick-reply chip
+    fireEvent.click(within(card).getByRole('button', { name: '回复' }));
+    fireEvent.click(within(card).getByRole('button', { name: '谢谢爸爸妈妈！' }));
+
+    await waitFor(() => {
+      expect(replySpy).toHaveBeenCalledWith('t-chat', '谢谢爸爸妈妈！');
+    });
+    expect(
+      await within(card).findByText('谢谢爸爸妈妈！', { selector: 'p' }),
+    ).toBeInTheDocument();
+
+    // Type custom reply
+    fireEvent.change(within(card).getByPlaceholderText(/写一句回复/), {
+      target: { value: '明天也会认真写' },
+    });
+    fireEvent.click(within(card).getByRole('button', { name: '发送' }));
+    await waitFor(() => {
+      expect(replySpy).toHaveBeenCalledWith('t-chat', '明天也会认真写');
+    });
+
+    // WS comment_added from child must NOT show toast to child
+    act(() => {
+      emitWsEvent({
+        type: 'comment_added',
+        timestamp: '2026-12-25T16:08:00+08:00',
+        taskId: 't-chat',
+        message: '孩子回复了「数学同步练习」：我自己的回复',
+        payload: {
+          targetType: 'task',
+          targetId: 't-chat',
+          comment: {
+            id: 'c-self',
+            targetType: 'task',
+            targetId: 't-chat',
+            authorRole: 'child',
+            kind: 'reply',
+            content: '我自己的回复',
+            createdAt: '2026-12-25T16:08:00+08:00',
+          },
+        },
+      });
+    });
+    expect(screen.queryByText('孩子回复了「数学同步练习」：我自己的回复')).not.toBeInTheDocument();
+
+    // WS comment_added from parent MUST show warm toast to child
+    act(() => {
+      emitWsEvent({
+        type: 'comment_added',
+        timestamp: '2026-12-25T16:09:00+08:00',
+        taskId: 't-chat',
+        message: '家长回复了「数学同步练习」：继续加油哦！',
+        payload: {
+          targetType: 'task',
+          targetId: 't-chat',
+          comment: {
+            id: 'c-parent',
+            targetType: 'task',
+            targetId: 't-chat',
+            authorRole: 'parent',
+            kind: 'reply',
+            content: '继续加油哦！',
+            createdAt: '2026-12-25T16:09:00+08:00',
+          },
+        },
+      });
+    });
+    expect(
+      await screen.findByText('家长回复了「数学同步练习」：继续加油哦！'),
+    ).toBeInTheDocument();
+  });
 });

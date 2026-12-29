@@ -70,6 +70,7 @@ const REFRESH_EVENT_TYPES = new Set<RealtimeEventType>([
   'task_rework_required',
   'task_withdrawn',
   'task_force_stopped',
+  'comment_added',
   'wish_updated',
   'parent_praise',
   'parent_nudge',
@@ -155,6 +156,18 @@ function buildToast(event: RealtimeEvent): ToastItem | null {
         title: '家长已停止当前专注',
         message: event.message?.trim() || '家长已停止本次专注，稍后可重新开始',
       };
+    case 'comment_added': {
+      const comment = event.payload?.comment as { authorRole?: string } | undefined;
+      if (comment?.authorRole !== 'parent') {
+        return null;
+      }
+      return {
+        id,
+        tone: 'praise',
+        title: '家长回复了你',
+        message: event.message?.trim() || '家长给你留了新消息，去看看吧～',
+      };
+    }
     default:
       return null;
   }

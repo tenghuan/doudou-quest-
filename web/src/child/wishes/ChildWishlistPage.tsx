@@ -11,6 +11,7 @@ import {
   X,
 } from 'lucide-react';
 import type { WishDTO } from '@doudou/shared';
+import { CommentThread } from '../../components/CommentThread';
 import { api } from '../../lib/api';
 import { useChildRealtime } from '../ChildLayout';
 import { SHANGHAI_TIME_ZONE, formatShanghaiDateLabel } from '../childTime';
@@ -430,6 +431,13 @@ export function ChildWishlistPage() {
                     </div>
                   </div>
                 ) : null}
+
+                <CommentThread
+                  comments={wish.comments}
+                  role="child"
+                  targetType="wish"
+                  onSubmit={(content) => api.addChildWishComment(wish.id, content)}
+                />
 
                 {/* Approved wish progress & actions */}
                 {wish.status === 'approved' && hasCost ? (
