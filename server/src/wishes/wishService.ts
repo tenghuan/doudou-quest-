@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import type Database from 'better-sqlite3';
 import type { BeadWalletDTO, RealtimeEvent, WishDTO, WishStatus } from '@doudou/shared';
 import type { BeadWallet } from '../beads/beadWallet';
+import { listCommentsByTargetsFromDb } from '../comments/commentService';
 import { InvalidImageUrlError, normalizeOptionalImageUrl } from '../verification/imageValidation';
 
 export class WishError extends Error {
@@ -154,6 +155,10 @@ export function createWishService(
     SET status = 'fulfilled', fulfilled_at = ?
     WHERE id = ?
   `);
+  const insertWishCommentStmt = db.prepare(`
+    INSERT INTO comments (id, target_type, target_id, author_role, kind, content, created_at)
+    VALUES (?, 'wish', ?, 'parent', 'wish_review', ?, ?)
+  `);
 
   function requireWish(id: string): WishRow {
     const row = selectWishByIdStmt.get(id) as WishRow | undefined;
@@ -165,7 +170,16 @@ export function createWishService(
 
   function listWishes(): ListWishesResult {
     const rows = selectAllWishesStmt.all() as WishRow[];
-    const wishes = rows.map(mapWishRow);
+    const baseWishes = rows.map(mapWishRow);
+    const commentsMap = listCommentsByTargetsFromDb(
+      db,
+      'wish',
+      baseWishes.map((w) => w.id),
+    );
+    const wishes = baseWishes.map((w) => ({
+      ...w,
+      comments: commentsMap.get(w.id) ?? [],
+    }));
     const pinnedWish = wishes.find((w) => w.isPinned) ?? null;
     const wishPoints = deps.beadWallet.getWallet().wishPointsBalance;
     return { wishes, pinnedWish, wishPoints };
@@ -222,6 +236,10 @@ export function createWishService(
       updateReturnWishStmt.run(parentNote, timestamp, id);
     } else {
       throw new WishError(400, '审核动作无效，仅支持 approve 或 return');
+    }
+
+    if (parentNote) {
+      insertWishCommentStmt.run(crypto.randomUUID(), id, parentNote, timestamp);
     }
 
     const wish = mapWishRow(requireWish(id));

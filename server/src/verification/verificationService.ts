@@ -204,6 +204,10 @@ export function createVerificationService(
     INSERT INTO interaction_events (id, task_id, event_type, message, created_at)
     VALUES (?, ?, ?, ?, ?)
   `);
+  const insertTaskCommentStmt = db.prepare(`
+    INSERT INTO comments (id, target_type, target_id, author_role, kind, content, created_at)
+    VALUES (?, 'task', ?, 'parent', ?, ?, ?)
+  `);
 
   function requireTask(taskId: string): TaskRow {
     const row = selectTaskByIdStmt.get(taskId) as TaskRow | undefined;
@@ -447,6 +451,7 @@ export function createVerificationService(
             message,
             timestamp,
           );
+          insertTaskCommentStmt.run(crypto.randomUUID(), taskId, 'praise', message, timestamp);
         }
       }
 
@@ -521,6 +526,7 @@ export function createVerificationService(
         trimmedReason,
         timestamp,
       );
+      insertTaskCommentStmt.run(crypto.randomUUID(), taskId, 'rework', trimmedReason, timestamp);
 
       const updated = mapTaskRow(requireTask(taskId));
       const wallet = deps.beadWallet.getWallet();
@@ -572,6 +578,7 @@ export function createVerificationService(
           finalMessage,
           timestamp,
         );
+        insertTaskCommentStmt.run(crypto.randomUUID(), taskId, 'praise', finalMessage, timestamp);
       }
 
       const dto = mapTaskRow(task);
@@ -625,6 +632,7 @@ export function createVerificationService(
       finalMessage,
       timestamp,
     );
+    insertTaskCommentStmt.run(crypto.randomUUID(), taskId, 'nudge', finalMessage, timestamp);
 
     const dto = mapTaskRow(task);
     emit({

@@ -134,6 +134,19 @@ CREATE TABLE IF NOT EXISTS withdrawn_template_dates (
   PRIMARY KEY (template_id, scheduled_date)
 );
 
+CREATE TABLE IF NOT EXISTS comments (
+  id TEXT PRIMARY KEY,
+  target_type TEXT NOT NULL,
+  target_id TEXT NOT NULL,
+  author_role TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  content TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_comments_target
+  ON comments(target_type, target_id, created_at);
+
 CREATE INDEX IF NOT EXISTS idx_task_instances_date
   ON task_instances(scheduled_date, sort_order);
 

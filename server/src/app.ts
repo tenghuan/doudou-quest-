@@ -7,6 +7,8 @@ import { createPinAuth, extractBearerToken, type PinAuth } from './auth/pinAuth'
 import { createBeadCanvasService, type BeadCanvasService } from './beads/beadCanvasService';
 import { createBeadRouter } from './beads/beadRoutes';
 import { createBeadWallet, type BeadWallet } from './beads/beadWallet';
+import { createTaskCommentRouter, createWishCommentRouter } from './comments/commentRoutes';
+import { createCommentService, type CommentService } from './comments/commentService';
 import { createFocusRouter } from './focus/focusRoutes';
 import { createFocusService, type FocusService } from './focus/focusService';
 import { createScheduler, type Scheduler } from './realtime/scheduler';
@@ -51,6 +53,7 @@ export interface AppContext {
   beadCanvasService: BeadCanvasService;
   verificationService: VerificationService;
   wishService: WishService;
+  commentService: CommentService;
   webPush: WebPushService;
   wsHub: WsHub;
   scheduler: Scheduler;
@@ -92,6 +95,24 @@ export function createAppContext(deps: AppDeps): AppContext {
         .catch((err) => {
           console.error('[webPush] 发送互动通知失败:', err);
         });
+    } else if (event.type === 'comment_added') {
+      const comment = event.payload?.comment as { authorRole?: string } | undefined;
+      if (comment?.authorRole === 'parent') {
+        void webPush
+          .sendToChild({
+            title: '家长回复了你 💬',
+            body: event.message ?? '',
+            url: event.wishId ? '/child/wishes' : '/child',
+            tag: event.taskId
+              ? `comment:${event.taskId}`
+              : event.wishId
+                ? `comment:${event.wishId}`
+                : 'comment',
+          })
+          .catch((err) => {
+            console.error('[webPush] 发送回复通知失败:', err);
+          });
+      }
     }
   };
 
@@ -107,6 +128,10 @@ export function createAppContext(deps: AppDeps): AppContext {
   });
   const wishService = createWishService(deps.db, {
     beadWallet,
+    now,
+    onEvent: dispatchServiceEvent,
+  });
+  const commentService = createCommentService(deps.db, {
     now,
     onEvent: dispatchServiceEvent,
   });
@@ -178,7 +203,9 @@ export function createAppContext(deps: AppDeps): AppContext {
   app.use('/api/auth', createAuthRouter(pinAuth, { ...deps.loginRateLimit, now }));
   app.use('/api/beads', createBeadRouter(beadWallet, beadCanvasService));
   app.use('/api/wishes', createWishRouter(wishService, pinAuth));
+  app.use('/api/wishes', createWishCommentRouter(commentService, pinAuth));
   app.use('/api/tasks', createTaskRouter(taskService, pinAuth));
+  app.use('/api/tasks', createTaskCommentRouter(commentService, pinAuth));
   app.use('/api/tasks', createFocusRouter(focusService));
   app.use('/api/tasks', createVerificationRouter(verificationService, pinAuth));
   app.use('/api/templates', createTemplateRouter(taskService, pinAuth));
@@ -217,6 +244,7 @@ export function createAppContext(deps: AppDeps): AppContext {
     beadCanvasService,
     verificationService,
     wishService,
+    commentService,
     webPush,
     wsHub,
     scheduler,

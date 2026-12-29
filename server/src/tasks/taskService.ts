@@ -9,6 +9,7 @@ import type {
   TimingSemantic,
   VerificationType,
 } from '@doudou/shared';
+import { listCommentsByTargetsFromDb } from '../comments/commentService';
 import {
   PAST_START_GRACE_MS,
   computeDefaultPlannedStart,
@@ -357,6 +358,9 @@ export function createTaskService(
     'UPDATE focus_sessions SET ended_at = ? WHERE task_id = ? AND ended_at IS NULL',
   );
   const deleteTaskByIdStmt = db.prepare('DELETE FROM task_instances WHERE id = ?');
+  const deleteCommentsByTaskIdStmt = db.prepare(
+    "DELETE FROM comments WHERE target_type = 'task' AND target_id = ?",
+  );
   const selectWithdrawnTemplateIdsByDateStmt = db.prepare(
     'SELECT template_id FROM withdrawn_template_dates WHERE scheduled_date = ?',
   );
@@ -642,6 +646,18 @@ export function createTaskService(
     return dto;
   }
 
+  function attachTaskComments(tasks: TaskInstanceDTO[]): TaskInstanceDTO[] {
+    const commentsMap = listCommentsByTargetsFromDb(
+      db,
+      'task',
+      tasks.map((t) => t.id),
+    );
+    return tasks.map((task) => ({
+      ...task,
+      comments: commentsMap.get(task.id) ?? [],
+    }));
+  }
+
   function listTodayTasks(dateStr: string = getShanghaiDateStr(now())): TodayTasksResult {
     if (!isValidDateStr(dateStr)) {
       throw new TaskError(400, '日期格式应为 YYYY-MM-DD');
@@ -651,16 +667,22 @@ export function createTaskService(
     }
     const todayRows = selectTasksByDateStmt.all(dateStr) as TaskRow[];
     const reworkRows = selectPriorReworkTasksStmt.all(dateStr) as TaskRow[];
+    const todayDtos = todayRows.map(mapTaskRow);
+    const reworkDtos = reworkRows.map(mapTaskRow);
+    const commentsMap = listCommentsByTargetsFromDb(db, 'task', [
+      ...todayDtos.map((t) => t.id),
+      ...reworkDtos.map((t) => t.id),
+    ]);
     return {
       date: dateStr,
-      tasks: todayRows.map(mapTaskRow),
-      reworkTasks: reworkRows.map(mapTaskRow),
+      tasks: todayDtos.map((t) => ({ ...t, comments: commentsMap.get(t.id) ?? [] })),
+      reworkTasks: reworkDtos.map((t) => ({ ...t, comments: commentsMap.get(t.id) ?? [] })),
     };
   }
 
   function listPendingReviewTasks(): TaskInstanceDTO[] {
     const rows = selectPendingReviewTasksStmt.all() as TaskRow[];
-    return rows.map(mapTaskRow);
+    return attachTaskComments(rows.map(mapTaskRow));
   }
 
   function childRescheduleTask(
@@ -809,6 +831,7 @@ export function createTaskService(
       insertWithdrawnTemplateDateStmt.run(row.template_id, row.scheduled_date, timestamp);
     }
     closeOpenFocusSessionsByTaskStmt.run(timestamp, id);
+    deleteCommentsByTaskIdStmt.run(id);
     deleteTaskByIdStmt.run(id);
     return { id: row.id, title: row.title };
   });

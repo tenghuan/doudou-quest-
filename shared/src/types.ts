@@ -42,7 +42,22 @@ export type RealtimeEventType =
   | 'parent_praise'
   | 'parent_nudge'
   | 'task_withdrawn'
-  | 'task_force_stopped';
+  | 'task_force_stopped'
+  | 'comment_added';
+
+export type CommentTargetType = 'task' | 'wish';
+export type CommentAuthorRole = 'parent' | 'child';
+export type CommentKind = 'praise' | 'nudge' | 'rework' | 'wish_review' | 'reply';
+
+export interface CommentDTO {
+  id: string;
+  targetType: CommentTargetType;
+  targetId: string;
+  authorRole: CommentAuthorRole;
+  kind: CommentKind;
+  content: string;
+  createdAt: string;
+}
 
 export interface TaskConflictDTO {
   id: string;
@@ -111,6 +126,7 @@ export interface TaskInstanceDTO {
   createdAt: string;
   updatedAt: string;
   activeFocusSession?: FocusSessionDTO | null;
+  comments?: CommentDTO[];
 }
 
 export interface BeadWalletDTO {
@@ -153,6 +169,7 @@ export interface WishDTO {
   reviewedAt: string | null;
   redeemedAt: string | null;
   fulfilledAt: string | null;
+  comments?: CommentDTO[];
 }
 
 export interface LiveStatusDTO {
