@@ -1435,4 +1435,130 @@ describe('Parent UI workflows', () => {
       );
     });
   });
+
+  it('PhotoLightbox supports 2-finger pinch zoom (1x-4x), 1-finger pan when zoomed, double-tap toggle, toolbar zoom controls, and resets on photo switch', async () => {
+    window.localStorage.setItem(PARENT_TOKEN_STORAGE_KEY, 'tok-parent');
+    vi.spyOn(api, 'checkParentAuth').mockResolvedValue({ ok: true, deviceLabel: '家长小米手机' });
+
+    const multiTask = makeTask({
+      id: 't-zoom',
+      title: '数学竖式练习',
+      verificationType: 'quality_review',
+      status: 'submitted_precredited',
+      submittedImageUrl: '/uploads/z1.jpg',
+      submittedImageUrls: ['/uploads/z1.jpg', '/uploads/z2.jpg'],
+      submittedAt: '2026-12-25T16:35:00+08:00',
+    });
+
+    vi.spyOn(api, 'getTodayTasks').mockResolvedValue({
+      date: '2026-12-25',
+      tasks: [multiTask],
+      reworkTasks: [],
+    });
+    vi.spyOn(api, 'getPendingReviewTasks').mockResolvedValue({
+      tasks: [multiTask],
+    });
+
+    renderParentApp('/parent/review');
+    const card = await screen.findByTestId('review-card-t-zoom');
+    const thumbs = within(card).getAllByRole('button', { name: /放大查看 数学竖式练习/ });
+    fireEvent.click(thumbs[0]!);
+
+    const lightbox = screen.getByRole('dialog', { name: '照片放大查看' });
+    const stage = within(lightbox).getByTestId('lightbox-stage');
+    vi.spyOn(stage, 'getBoundingClientRect').mockReturnValue({
+      x: 0,
+      y: 0,
+      top: 0,
+      left: 0,
+      right: 360,
+      bottom: 500,
+      width: 360,
+      height: 500,
+      toJSON: () => ({}),
+    });
+
+    const zoomInBtn = within(lightbox).getByRole('button', { name: '放大' });
+    const zoomOutBtn = within(lightbox).getByRole('button', { name: '缩小' });
+    const resetBtn = within(lightbox).getByRole('button', { name: /重置缩放/ });
+    const img = within(lightbox).getByRole('img');
+
+    expect(resetBtn).toHaveTextContent('100%');
+    expect(zoomOutBtn).toBeDisabled();
+
+    // Toolbar zoom in steps 100% -> 150% -> ... -> 400% clamped
+    fireEvent.click(zoomInBtn);
+    expect(resetBtn).toHaveTextContent('150%');
+    for (let i = 0; i < 8; i += 1) {
+      fireEvent.click(zoomInBtn);
+    }
+    expect(resetBtn).toHaveTextContent('400%');
+    expect(zoomInBtn).toBeDisabled();
+
+    // Click percentage badge resets back to 100%
+    fireEvent.click(resetBtn);
+    expect(resetBtn).toHaveTextContent('100%');
+
+    // Two-finger pinch zoom: 100px -> 200px => 200%
+    fireEvent.touchStart(stage, {
+      touches: [
+        { clientX: 100, clientY: 200 },
+        { clientX: 200, clientY: 200 },
+      ],
+    });
+    fireEvent.touchMove(stage, {
+      touches: [
+        { clientX: 50, clientY: 200 },
+        { clientX: 250, clientY: 200 },
+      ],
+    });
+    expect(resetBtn).toHaveTextContent('200%');
+
+    // Pinch further past 4x => clamped at 400%
+    fireEvent.touchMove(stage, {
+      touches: [
+        { clientX: 0, clientY: 200 },
+        { clientX: 600, clientY: 200 },
+      ],
+    });
+    expect(resetBtn).toHaveTextContent('400%');
+    fireEvent.touchEnd(stage, { touches: [] });
+
+    // Single-finger drag while zoomed updates translation offset
+    fireEvent.touchStart(stage, {
+      touches: [{ clientX: 180, clientY: 250 }],
+    });
+    fireEvent.touchMove(stage, {
+      touches: [{ clientX: 230, clientY: 210 }],
+    });
+    fireEvent.touchEnd(stage, { touches: [] });
+    expect(img.style.transform).toContain('translate3d(50px, -40px, 0)');
+    expect(img.style.transform).toContain('scale(4)');
+
+    // Pinch down below 1x => clamps to 100% and resets translation to (0px, 0px)
+    fireEvent.touchStart(stage, {
+      touches: [
+        { clientX: 50, clientY: 200 },
+        { clientX: 250, clientY: 200 },
+      ],
+    });
+    fireEvent.touchMove(stage, {
+      touches: [
+        { clientX: 140, clientY: 200 },
+        { clientX: 160, clientY: 200 },
+      ],
+    });
+    fireEvent.touchEnd(stage, { touches: [] });
+    expect(resetBtn).toHaveTextContent('100%');
+    expect(img.style.transform).toContain('translate3d(0px, 0px, 0)');
+
+    // Double-tap / double-click toggles 100% <-> 250%
+    fireEvent.doubleClick(stage);
+    expect(resetBtn).toHaveTextContent('250%');
+
+    // Switching to next photo resets zoom back to 100%
+    fireEvent.click(within(lightbox).getByRole('button', { name: '下一张' }));
+    expect(resetBtn).toHaveTextContent('100%');
+    expect(within(lightbox).getByRole('img')).toHaveAttribute('src', '/uploads/z2.jpg');
+  });
 });

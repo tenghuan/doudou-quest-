@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type TouchEvent,
+} from 'react';
 import {
   CheckCircle2,
   ChevronDown,
@@ -13,6 +21,7 @@ import {
   Sparkles,
   X,
   ZoomIn,
+  ZoomOut,
 } from 'lucide-react';
 import type { TaskInstanceDTO } from '@doudou/shared';
 import { CommentThread } from '../components/CommentThread';
@@ -24,6 +33,16 @@ import {
 } from '../child/childTime';
 import { useParentAuth } from './ParentAuthGate';
 import { useParentRealtime } from './ParentLayout';
+import {
+  DOUBLE_TAP_ZOOM_SCALE,
+  MAX_ZOOM_SCALE,
+  MIN_ZOOM_SCALE,
+  ZOOM_STEP,
+  clampPanOffset,
+  clampScale,
+  getTouchDistance,
+  type Point2D,
+} from './photoZoom';
 
 export interface PhotoLightboxProps {
   src?: string;
@@ -63,13 +82,147 @@ export function PhotoLightbox({
   const activeSrc = photoList[safeIndex] ?? '';
   const hasMultiple = photoList.length > 1;
 
-  const goPrev = useCallback(() => {
-    setCurrentIndex((prev) => Math.max(0, prev - 1));
+  const [scale, setScale] = useState(MIN_ZOOM_SCALE);
+  const [offset, setOffset] = useState<Point2D>({ x: 0, y: 0 });
+  const stageRef = useRef<HTMLDivElement | null>(null);
+  const pinchRef = useRef<{ startDist: number; startScale: number } | null>(null);
+  const panRef = useRef<{
+    startX: number;
+    startY: number;
+    startOffsetX: number;
+    startOffsetY: number;
+    moved: boolean;
+  } | null>(null);
+  const lastTapRef = useRef<number>(0);
+
+  const getStageSize = useCallback(() => {
+    const rect = stageRef.current?.getBoundingClientRect();
+    return {
+      width: rect && rect.width > 0 ? rect.width : 360,
+      height: rect && rect.height > 0 ? rect.height : 480,
+    };
   }, []);
 
+  const resetZoom = useCallback(() => {
+    setScale(MIN_ZOOM_SCALE);
+    setOffset({ x: 0, y: 0 });
+    pinchRef.current = null;
+    panRef.current = null;
+  }, []);
+
+  const applyScale = useCallback(
+    (nextRawScale: number) => {
+      const nextScale = clampScale(nextRawScale);
+      setScale(nextScale);
+      setOffset((prev) => clampPanOffset(prev, nextScale, getStageSize()));
+    },
+    [getStageSize],
+  );
+
+  useEffect(() => {
+    resetZoom();
+  }, [safeIndex, activeSrc, resetZoom]);
+
+  const goPrev = useCallback(() => {
+    setCurrentIndex((prev) => Math.max(0, clampIndex(prev) - 1));
+  }, [clampIndex]);
+
   const goNext = useCallback(() => {
-    setCurrentIndex((prev) => Math.min(maxIndex, prev + 1));
-  }, [maxIndex]);
+    setCurrentIndex((prev) => Math.min(maxIndex, clampIndex(prev) + 1));
+  }, [clampIndex, maxIndex]);
+
+  const handleTouchStart = (e: TouchEvent<HTMLDivElement>) => {
+    if (e.touches.length >= 2) {
+      const dist = getTouchDistance(e.touches[0]!, e.touches[1]!);
+      pinchRef.current = {
+        startDist: Math.max(1, dist),
+        startScale: scale,
+      };
+      panRef.current = null;
+      return;
+    }
+    if (e.touches.length === 1) {
+      const touch = e.touches[0]!;
+      panRef.current = {
+        startX: touch.clientX,
+        startY: touch.clientY,
+        startOffsetX: offset.x,
+        startOffsetY: offset.y,
+        moved: false,
+      };
+    }
+  };
+
+  const handleTouchMove = (e: TouchEvent<HTMLDivElement>) => {
+    if (e.touches.length >= 2 && pinchRef.current) {
+      const dist = getTouchDistance(e.touches[0]!, e.touches[1]!);
+      const nextScale = clampScale(
+        pinchRef.current.startScale * (dist / pinchRef.current.startDist),
+      );
+      setScale(nextScale);
+      setOffset((prev) => clampPanOffset(prev, nextScale, getStageSize()));
+      return;
+    }
+    if (e.touches.length === 1 && panRef.current && scale > MIN_ZOOM_SCALE) {
+      const touch = e.touches[0]!;
+      const dx = touch.clientX - panRef.current.startX;
+      const dy = touch.clientY - panRef.current.startY;
+      if (Math.abs(dx) > 3 || Math.abs(dy) > 3) {
+        panRef.current.moved = true;
+      }
+      setOffset(
+        clampPanOffset(
+          {
+            x: panRef.current.startOffsetX + dx,
+            y: panRef.current.startOffsetY + dy,
+          },
+          scale,
+          getStageSize(),
+        ),
+      );
+    }
+  };
+
+  const handleTouchEnd = (e: TouchEvent<HTMLDivElement>) => {
+    if (e.touches.length < 2) {
+      pinchRef.current = null;
+    }
+    if (e.touches.length === 1) {
+      const touch = e.touches[0]!;
+      panRef.current = {
+        startX: touch.clientX,
+        startY: touch.clientY,
+        startOffsetX: offset.x,
+        startOffsetY: offset.y,
+        moved: true,
+      };
+      return;
+    }
+    if (e.touches.length === 0) {
+      if (panRef.current && !panRef.current.moved) {
+        const now = Date.now();
+        if (now - lastTapRef.current > 0 && now - lastTapRef.current < 300) {
+          if (scale > MIN_ZOOM_SCALE) {
+            resetZoom();
+          } else {
+            applyScale(DOUBLE_TAP_ZOOM_SCALE);
+          }
+          lastTapRef.current = 0;
+        } else {
+          lastTapRef.current = now;
+        }
+      }
+      panRef.current = null;
+    }
+  };
+
+  const handleDoubleClick = () => {
+    if (scale > MIN_ZOOM_SCALE) {
+      resetZoom();
+    } else {
+      applyScale(DOUBLE_TAP_ZOOM_SCALE);
+    }
+  };
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -87,6 +240,8 @@ export function PhotoLightbox({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [onClose, hasMultiple, goPrev, goNext]);
 
+  const zoomPercent = Math.round(scale * 100);
+
   return (
     <div
       role="dialog"
@@ -99,7 +254,7 @@ export function PhotoLightbox({
         }
       }}
     >
-      <div className="mb-3 flex w-full max-w-2xl items-center justify-between gap-2 text-paper">
+      <div className="mb-2 flex w-full max-w-2xl flex-wrap items-center justify-between gap-2 text-paper">
         <div className="flex min-w-0 items-center gap-2">
           <p className="truncate text-sm font-medium">{alt}</p>
           {hasMultiple ? (
@@ -108,24 +263,68 @@ export function PhotoLightbox({
             </span>
           ) : null}
         </div>
-        <button
-          type="button"
-          aria-label="关闭预览"
-          onClick={onClose}
-          className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-full bg-paper/15 text-paper transition hover:bg-paper/25"
-        >
-          <X className="h-5 w-5" />
-        </button>
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            aria-label="缩小"
+            disabled={scale <= MIN_ZOOM_SCALE}
+            onClick={() => applyScale(scale - ZOOM_STEP)}
+            className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-full bg-paper/15 text-paper transition hover:bg-paper/25 disabled:cursor-not-allowed disabled:opacity-35"
+          >
+            <ZoomOut className="h-4 w-4" />
+          </button>
+          <button
+            type="button"
+            aria-label="重置缩放"
+            onClick={resetZoom}
+            className="inline-flex min-h-[44px] min-w-[56px] items-center justify-center rounded-full bg-paper/15 px-2.5 text-xs font-semibold tabular-nums text-paper transition hover:bg-paper/25"
+          >
+            {zoomPercent}%
+          </button>
+          <button
+            type="button"
+            aria-label="放大"
+            disabled={scale >= MAX_ZOOM_SCALE}
+            onClick={() => applyScale(scale + ZOOM_STEP)}
+            className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-full bg-paper/15 text-paper transition hover:bg-paper/25 disabled:cursor-not-allowed disabled:opacity-35"
+          >
+            <ZoomIn className="h-4 w-4" />
+          </button>
+          <button
+            type="button"
+            aria-label="关闭预览"
+            onClick={onClose}
+            className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-full bg-paper/15 text-paper transition hover:bg-paper/25"
+          >
+            <X className="h-5 w-5" />
+          </button>
+        </div>
       </div>
-      <div className="flex max-h-[76vh] w-full max-w-2xl items-center justify-center overflow-auto rounded-2xl bg-ink/40">
+      <div
+        ref={stageRef}
+        data-testid="lightbox-stage"
+        onTouchStart={handleTouchStart}
+        onTouchMove={handleTouchMove}
+        onTouchEnd={handleTouchEnd}
+        onTouchCancel={handleTouchEnd}
+        onDoubleClick={handleDoubleClick}
+        className="flex h-[72vh] w-full max-w-2xl touch-none select-none items-center justify-center overflow-hidden rounded-2xl bg-ink/40"
+      >
         {activeSrc ? (
           <img
             src={activeSrc}
             alt={hasMultiple ? `${alt}（第 ${safeIndex + 1} 张）` : alt}
-            className="max-h-[74vh] w-auto max-w-full object-contain"
+            draggable={false}
+            style={{
+              transform: `translate3d(${offset.x}px, ${offset.y}px, 0) scale(${scale})`,
+            }}
+            className="max-h-[70vh] w-auto max-w-full origin-center object-contain will-change-transform"
           />
         ) : null}
       </div>
+      <p className="mt-2 text-[11px] text-paper/70">
+        双指捏合或双击可放大查看细节，放大后可单指拖动
+      </p>
       {hasMultiple ? (
         <div className="mt-3 flex w-full max-w-2xl items-center justify-center gap-4">
           <button
