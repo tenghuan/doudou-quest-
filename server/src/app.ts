@@ -191,15 +191,20 @@ export function createAppContext(deps: AppDeps): AppContext {
     }
   });
 
+  const DOWNLOAD_ONLY_EXTS = new Set(['.doc', '.docx', '.xls', '.xlsx', '.ppt', '.pptx', '.txt']);
   app.use(
     '/uploads',
     express.static(uploadsDir, {
-      setHeaders: (res) => {
+      setHeaders: (res, filePath) => {
         res.setHeader('X-Content-Type-Options', 'nosniff');
+        const ext = path.extname(filePath).toLowerCase();
+        if (DOWNLOAD_ONLY_EXTS.has(ext)) {
+          res.setHeader('Content-Disposition', 'attachment');
+        }
       },
     }),
   );
-  app.use('/api/uploads', createUploadRouter(uploadsDir));
+  app.use('/api/uploads', createUploadRouter(uploadsDir, pinAuth));
   app.use('/api/auth', createAuthRouter(pinAuth, { ...deps.loginRateLimit, now }));
   app.use('/api/beads', createBeadRouter(beadWallet, beadCanvasService));
   app.use('/api/wishes', createWishRouter(wishService, pinAuth));

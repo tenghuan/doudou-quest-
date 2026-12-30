@@ -59,6 +59,17 @@ export interface CommentDTO {
   createdAt: string;
 }
 
+export type AttachmentKind = 'image' | 'audio' | 'video' | 'document';
+
+export interface TaskAttachmentDTO {
+  id: string;
+  url: string;
+  kind: AttachmentKind;
+  name: string;
+  mimeType: string;
+  sizeBytes: number;
+}
+
 export interface TaskConflictDTO {
   id: string;
   title: string;
@@ -81,6 +92,7 @@ export interface TaskTemplateDTO {
   active: boolean;
   sortOrder: number;
   createdAt: string;
+  attachments?: TaskAttachmentDTO[];
 }
 
 export interface FocusSessionDTO {
@@ -127,6 +139,7 @@ export interface TaskInstanceDTO {
   updatedAt: string;
   activeFocusSession?: FocusSessionDTO | null;
   comments?: CommentDTO[];
+  attachments?: TaskAttachmentDTO[];
 }
 
 export interface BeadWalletDTO {

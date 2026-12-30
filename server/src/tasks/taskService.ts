@@ -11,6 +11,11 @@ import type {
 } from '@doudou/shared';
 import { listCommentsByTargetsFromDb } from '../comments/commentService';
 import {
+  AttachmentValidationError,
+  decodeTaskAttachments,
+  parseTaskAttachments,
+} from '../verification/attachmentValidation';
+import {
   PAST_START_GRACE_MS,
   computeDefaultPlannedStart,
   evaluateChildReschedule,
@@ -63,6 +68,7 @@ export interface CreateTemplateInput {
   isDailyRepeat?: unknown;
   active?: unknown;
   sortOrder?: unknown;
+  attachments?: unknown;
 }
 
 export interface CreateAdhocTaskInput {
@@ -80,6 +86,7 @@ export interface CreateAdhocTaskInput {
   latestDeadlineHhmm?: unknown;
   sortOrder?: unknown;
   allowConflict?: unknown;
+  attachments?: unknown;
 }
 
 export interface TodayTasksResult {
@@ -138,6 +145,7 @@ function mapTemplateRow(row: TaskTemplateRow): TaskTemplateDTO {
     active: Boolean(row.active),
     sortOrder: row.sort_order,
     createdAt: row.created_at,
+    attachments: decodeTaskAttachments(row.attachments_json),
   };
 }
 
@@ -194,6 +202,7 @@ export function mapTaskRow(row: TaskRow): TaskInstanceDTO {
     rolledBackWishPoints: row.rolled_back_wish_points,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
+    attachments: decodeTaskAttachments(row.attachments_json),
   };
 }
 
@@ -288,8 +297,8 @@ export function createTaskService(
       id, title, verification_type, focus_mode, timing_semantic,
       estimated_minutes, base_beads, grace_minutes,
       suggested_start_hhmm, latest_deadline_hhmm,
-      is_daily_repeat, active, sort_order, created_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      is_daily_repeat, active, sort_order, attachments_json, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
 
   const selectTemplateByIdStmt = db.prepare('SELECT * FROM task_templates WHERE id = ?');
@@ -310,8 +319,8 @@ export function createTaskService(
       estimated_minutes, base_beads, grace_minutes,
       planned_start_at, latest_deadline_at, sort_order,
       status, on_time_bonus_eligible, on_time_rare_beads, unbroken_focus, buffer_used,
-      created_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', 1, 0, 1, 0, ?, ?)
+      attachments_json, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', 1, 0, 1, 0, ?, ?, ?)
   `);
 
   const insertDailyTaskIgnoreStmt = db.prepare(`
@@ -320,8 +329,8 @@ export function createTaskService(
       estimated_minutes, base_beads, grace_minutes,
       planned_start_at, latest_deadline_at, sort_order,
       status, on_time_bonus_eligible, on_time_rare_beads, unbroken_focus, buffer_used,
-      created_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', 1, 0, 1, 0, ?, ?)
+      attachments_json, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', 1, 0, 1, 0, ?, ?, ?)
   `);
 
   const selectTaskByIdStmt = db.prepare('SELECT * FROM task_instances WHERE id = ?');
@@ -436,6 +445,7 @@ export function createTaskService(
           plannedStartAt,
           latestDeadlineAt,
           tpl.sort_order,
+          tpl.attachments_json ?? null,
           timestamp,
           timestamp,
         );
@@ -484,6 +494,17 @@ export function createTaskService(
       }
     }
 
+    let attachmentsJson: string | null = null;
+    try {
+      const parsedAttachments = parseTaskAttachments(input.attachments);
+      attachmentsJson = parsedAttachments.length > 0 ? JSON.stringify(parsedAttachments) : null;
+    } catch (err) {
+      if (err instanceof AttachmentValidationError) {
+        throw new TaskError(400, err.message);
+      }
+      throw err;
+    }
+
     const id = crypto.randomUUID();
     const currentNow = now();
     const createdAt = currentNow.toISOString();
@@ -502,6 +523,7 @@ export function createTaskService(
       isDailyRepeat ? 1 : 0,
       active ? 1 : 0,
       sortOrder,
+      attachmentsJson,
       createdAt,
     );
 
@@ -555,6 +577,16 @@ export function createTaskService(
     const baseBeads = requireInt(input.baseBeads, 0, '基础豆数');
     const graceMinutes = optionalInt(input.graceMinutes, 0, 10, '缓冲时长');
     const sortOrder = optionalInt(input.sortOrder, 0, 0, '排序值');
+    let attachmentsJson: string | null = null;
+    try {
+      const parsedAttachments = parseTaskAttachments(input.attachments);
+      attachmentsJson = parsedAttachments.length > 0 ? JSON.stringify(parsedAttachments) : null;
+    } catch (err) {
+      if (err instanceof AttachmentValidationError) {
+        throw new TaskError(400, err.message);
+      }
+      throw err;
+    }
 
     let explicitDate: string | undefined;
     if (input.scheduledDate !== undefined && input.scheduledDate !== null) {
@@ -636,6 +668,7 @@ export function createTaskService(
       plannedStartAt,
       latestDeadlineAt,
       sortOrder,
+      attachmentsJson,
       timestamp,
       timestamp,
     );

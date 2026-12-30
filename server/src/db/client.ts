@@ -19,12 +19,25 @@ export function createDb(dbPath: string): Database.Database {
 }
 
 function runIncrementalMigrations(db: Database.Database): void {
-  const columns = db.prepare('PRAGMA table_info(task_instances)').all() as Array<{
-    name: string;
-  }>;
-  const colNames = new Set(columns.map((c) => c.name));
-  if (!colNames.has('submitted_image_urls_json')) {
+  const taskCols = new Set(
+    (db.prepare('PRAGMA table_info(task_instances)').all() as Array<{ name: string }>).map(
+      (c) => c.name,
+    ),
+  );
+  if (!taskCols.has('submitted_image_urls_json')) {
     db.exec('ALTER TABLE task_instances ADD COLUMN submitted_image_urls_json TEXT');
+  }
+  if (!taskCols.has('attachments_json')) {
+    db.exec('ALTER TABLE task_instances ADD COLUMN attachments_json TEXT');
+  }
+
+  const tplCols = new Set(
+    (db.prepare('PRAGMA table_info(task_templates)').all() as Array<{ name: string }>).map(
+      (c) => c.name,
+    ),
+  );
+  if (!tplCols.has('attachments_json')) {
+    db.exec('ALTER TABLE task_templates ADD COLUMN attachments_json TEXT');
   }
 
   const backfilled = db

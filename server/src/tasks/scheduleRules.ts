@@ -37,6 +37,7 @@ export interface TaskTemplateRow {
   is_daily_repeat: number;
   active: number;
   sort_order: number;
+  attachments_json?: string | null;
   created_at: string;
 }
 
@@ -62,6 +63,7 @@ export interface TaskRow {
   buffer_expires_at: string | null;
   submitted_image_url: string | null;
   submitted_image_urls_json: string | null;
+  attachments_json?: string | null;
   submitted_note: string | null;
   submitted_at: string | null;
   approved_at: string | null;

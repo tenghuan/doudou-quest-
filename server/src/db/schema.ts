@@ -24,6 +24,7 @@ CREATE TABLE IF NOT EXISTS task_templates (
   is_daily_repeat INTEGER NOT NULL DEFAULT 1,
   active INTEGER NOT NULL DEFAULT 1,
   sort_order INTEGER NOT NULL DEFAULT 0,
+  attachments_json TEXT,
   created_at TEXT NOT NULL
 );
 
@@ -49,6 +50,7 @@ CREATE TABLE IF NOT EXISTS task_instances (
   buffer_expires_at TEXT,
   submitted_image_url TEXT,
   submitted_image_urls_json TEXT,
+  attachments_json TEXT,
   submitted_note TEXT,
   submitted_at TEXT,
   approved_at TEXT,
