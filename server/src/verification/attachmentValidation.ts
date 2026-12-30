@@ -63,13 +63,31 @@ const MIME_SPECS: Record<string, AttachmentTypeSpec> = {
     canonicalMime: 'audio/mp4',
     maxBytes: MAX_ATTACHMENT_BYTES_BY_KIND.audio,
   },
+  'audio/m4a': {
+    kind: 'audio',
+    ext: '.m4a',
+    canonicalMime: 'audio/mp4',
+    maxBytes: MAX_ATTACHMENT_BYTES_BY_KIND.audio,
+  },
   'audio/aac': {
     kind: 'audio',
     ext: '.aac',
     canonicalMime: 'audio/aac',
     maxBytes: MAX_ATTACHMENT_BYTES_BY_KIND.audio,
   },
+  'audio/x-aac': {
+    kind: 'audio',
+    ext: '.aac',
+    canonicalMime: 'audio/aac',
+    maxBytes: MAX_ATTACHMENT_BYTES_BY_KIND.audio,
+  },
   'audio/wav': {
+    kind: 'audio',
+    ext: '.wav',
+    canonicalMime: 'audio/wav',
+    maxBytes: MAX_ATTACHMENT_BYTES_BY_KIND.audio,
+  },
+  'audio/wave': {
     kind: 'audio',
     ext: '.wav',
     canonicalMime: 'audio/wav',

@@ -156,6 +156,23 @@ class ServerConfig(context: Context) {
             return isSameOrigin(origin, base)
         }
 
+        fun isDownloadUrlAllowed(url: String?, configuredBaseUrl: String?): Boolean {
+            val target = url?.trim()
+            val base = configuredBaseUrl?.trim()
+            if (target.isNullOrEmpty() || base.isNullOrEmpty()) {
+                return false
+            }
+            if (!isSameOrigin(target, base)) {
+                return false
+            }
+            return try {
+                val path = URI(target).rawPath ?: return false
+                path.startsWith("/uploads/")
+            } catch (_: URISyntaxException) {
+                false
+            }
+        }
+
         private fun effectivePort(scheme: String, port: Int): Int {
             if (port != -1) return port
             return if (scheme == "https") 443 else 80

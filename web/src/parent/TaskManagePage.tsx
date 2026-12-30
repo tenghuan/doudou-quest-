@@ -134,6 +134,7 @@ function CreateTaskModal({ onClose, onCreated }: CreateTaskModalProps) {
   const [attachmentItems, setAttachmentItems] = useState<PendingAttachmentItem[]>([]);
   const [attachmentNotice, setAttachmentNotice] = useState<string | null>(null);
   const [recording, setRecording] = useState(false);
+  const [startingRecording, setStartingRecording] = useState(false);
   const [recordingSeconds, setRecordingSeconds] = useState(0);
   const [voiceNotice, setVoiceNotice] = useState<string | null>(null);
 
@@ -143,6 +144,8 @@ function CreateTaskModal({ onClose, onCreated }: CreateTaskModalProps) {
   const recorderRef = useRef<MediaRecorder | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const recordTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const recordElapsedRef = useRef(0);
+  const startingRecordingRef = useRef(false);
   const recordChunksRef = useRef<Blob[]>([]);
 
   const updateAttachmentItems = (
@@ -260,6 +263,7 @@ function CreateTaskModal({ onClose, onCreated }: CreateTaskModalProps) {
   };
 
   const handleStartRecording = async () => {
+    if (startingRecordingRef.current || recording) return;
     setVoiceNotice(null);
     if (attachmentItemsRef.current.length >= MAX_TASK_ATTACHMENTS) {
       setAttachmentNotice(`最多可附带 ${MAX_TASK_ATTACHMENTS} 个资料，请先移除后再录音`);
@@ -279,8 +283,16 @@ function CreateTaskModal({ onClose, onCreated }: CreateTaskModalProps) {
       return;
     }
 
+    startingRecordingRef.current = true;
+    setStartingRecording(true);
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      startingRecordingRef.current = false;
+      if (!mountedRef.current) {
+        stream.getTracks().forEach((track) => track.stop());
+        return;
+      }
+      setStartingRecording(false);
       streamRef.current = stream;
       const preferredMime = pickSupportedRecorderMime();
       const recorder = preferredMime
@@ -288,10 +300,21 @@ function CreateTaskModal({ onClose, onCreated }: CreateTaskModalProps) {
         : new MediaRecorder(stream);
       recorderRef.current = recorder;
       recordChunksRef.current = [];
+      recordElapsedRef.current = 0;
 
       recorder.ondataavailable = (ev: BlobEvent) => {
         if (ev.data && ev.data.size > 0) {
           recordChunksRef.current.push(ev.data);
+        }
+      };
+
+      recorder.onerror = () => {
+        recorderRef.current = null;
+        stopMediaResources();
+        if (mountedRef.current) {
+          setRecording(false);
+          setRecordingSeconds(0);
+          setVoiceNotice('录音意外中断，请重试或改用「添加资料」上传本地音频。');
         }
       };
 
@@ -315,18 +338,23 @@ function CreateTaskModal({ onClose, onCreated }: CreateTaskModalProps) {
       setRecording(true);
       setRecordingSeconds(0);
       recordTimerRef.current = setInterval(() => {
-        setRecordingSeconds((prev) => {
-          const next = prev + 1;
-          if (next >= MAX_VOICE_SECONDS) {
-            handleStopRecording();
-          }
-          return next;
-        });
+        recordElapsedRef.current += 1;
+        const next = recordElapsedRef.current;
+        if (mountedRef.current) {
+          setRecordingSeconds(next);
+        }
+        if (next >= MAX_VOICE_SECONDS) {
+          handleStopRecording();
+        }
       }, 1000);
     } catch {
+      startingRecordingRef.current = false;
       stopMediaResources();
-      setRecording(false);
-      setVoiceNotice('无法访问麦克风，请检查 App 麦克风权限，或改用「添加资料」上传本地音频。');
+      if (mountedRef.current) {
+        setStartingRecording(false);
+        setRecording(false);
+        setVoiceNotice('无法访问麦克风，请检查 App 麦克风权限，或改用「添加资料」上传本地音频。');
+      }
     }
   };
 
@@ -798,12 +826,12 @@ function CreateTaskModal({ onClose, onCreated }: CreateTaskModalProps) {
               ) : (
                 <button
                   type="button"
-                  disabled={attachmentItems.length >= MAX_TASK_ATTACHMENTS}
+                  disabled={startingRecording || attachmentItems.length >= MAX_TASK_ATTACHMENTS}
                   onClick={() => void handleStartRecording()}
                   className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-full border border-blush-deep/50 bg-blush/25 px-3 text-xs font-medium text-ink transition hover:bg-blush/45 disabled:opacity-50"
                 >
                   <Mic className="h-3.5 w-3.5 text-blush-deep" />
-                  <span>录制语音</span>
+                  <span>{startingRecording ? '请求麦克风…' : '录制语音'}</span>
                 </button>
               )}
             </div>
@@ -830,35 +858,45 @@ function CreateTaskModal({ onClose, onCreated }: CreateTaskModalProps) {
                   return (
                     <li
                       key={item.localId}
-                      className="flex items-center justify-between gap-2 rounded-xl border border-line bg-paper px-2.5 py-1.5 text-xs"
+                      className="space-y-1.5 rounded-xl border border-line bg-paper px-2.5 py-1.5 text-xs"
                     >
-                      <span className="flex min-w-0 items-center gap-1.5">
-                        {item.uploading ? (
-                          <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-mint-deep" />
-                        ) : kind === 'image' ? (
-                          <ImageIcon className="h-3.5 w-3.5 shrink-0 text-blush-deep" />
-                        ) : kind === 'audio' ? (
-                          <Music className="h-3.5 w-3.5 shrink-0 text-lavender-deep" />
-                        ) : kind === 'video' ? (
-                          <Film className="h-3.5 w-3.5 shrink-0 text-amber-soft-deep" />
-                        ) : (
-                          <FileText className="h-3.5 w-3.5 shrink-0 text-mint-deep" />
-                        )}
-                        <span className="truncate text-ink">{item.name}</span>
-                        {item.error ? (
-                          <span className="shrink-0 text-[11px] text-blush-deep">
-                            ({item.error})
-                          </span>
-                        ) : null}
-                      </span>
-                      <button
-                        type="button"
-                        aria-label={`移除附件 ${item.name}`}
-                        onClick={() => handleRemoveAttachment(item.localId)}
-                        className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-ink-muted hover:bg-blush/35 hover:text-ink"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="flex min-w-0 items-center gap-1.5">
+                          {item.uploading ? (
+                            <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-mint-deep" />
+                          ) : kind === 'image' ? (
+                            <ImageIcon className="h-3.5 w-3.5 shrink-0 text-blush-deep" />
+                          ) : kind === 'audio' ? (
+                            <Music className="h-3.5 w-3.5 shrink-0 text-lavender-deep" />
+                          ) : kind === 'video' ? (
+                            <Film className="h-3.5 w-3.5 shrink-0 text-amber-soft-deep" />
+                          ) : (
+                            <FileText className="h-3.5 w-3.5 shrink-0 text-mint-deep" />
+                          )}
+                          <span className="truncate text-ink">{item.name}</span>
+                          {item.error ? (
+                            <span className="shrink-0 text-[11px] text-blush-deep">
+                              ({item.error})
+                            </span>
+                          ) : null}
+                        </span>
+                        <button
+                          type="button"
+                          aria-label={`移除附件 ${item.name}`}
+                          onClick={() => handleRemoveAttachment(item.localId)}
+                          className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-ink-muted hover:bg-blush/35 hover:text-ink"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                      {!item.uploading && !item.error && kind === 'audio' && item.attachment ? (
+                        <audio
+                          controls
+                          preload="metadata"
+                          src={item.attachment.url}
+                          className="h-9 w-full"
+                        />
+                      ) : null}
                     </li>
                   );
                 })}

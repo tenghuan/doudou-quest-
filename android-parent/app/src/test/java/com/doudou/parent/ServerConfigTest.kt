@@ -163,4 +163,41 @@ class ServerConfigTest {
             ),
         )
     }
+
+    @Test
+    fun checksDownloadUrlAllowedOnlyForSameOriginUploads() {
+        assertTrue(
+            ServerConfig.isDownloadUrlAllowed(
+                "https://tenghuan724.com.cn/uploads/abc-123.docx",
+                "https://tenghuan724.com.cn",
+            ),
+        )
+        assertTrue(
+            ServerConfig.isDownloadUrlAllowed(
+                "http://1.2.3.4:8080/uploads/sheet.pdf",
+                "1.2.3.4:8080",
+            ),
+        )
+        assertFalse(
+            ServerConfig.isDownloadUrlAllowed(
+                "https://evil.example.com/uploads/abc-123.docx",
+                "https://tenghuan724.com.cn",
+            ),
+        )
+        assertFalse(
+            ServerConfig.isDownloadUrlAllowed(
+                "https://tenghuan724.com.cn/parent/tasks",
+                "https://tenghuan724.com.cn",
+            ),
+        )
+        assertFalse(
+            ServerConfig.isDownloadUrlAllowed(
+                "javascript:alert(1)",
+                "https://tenghuan724.com.cn",
+            ),
+        )
+        assertFalse(
+            ServerConfig.isDownloadUrlAllowed(null, "https://tenghuan724.com.cn"),
+        )
+    }
 }

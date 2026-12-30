@@ -86,6 +86,14 @@ describe('Parent multi-type task attachments, upload security, and template inhe
     expect(mp3Res.status).toBe(201);
     expect(mp3Res.body.attachment.kind).toBe('audio');
 
+    const m4aRes = await request(app)
+      .post('/api/uploads/attachments')
+      .set('Authorization', `Bearer ${parentToken}`)
+      .attach('file', VALID_MP4, { filename: 'xiaomi-voice.m4a', contentType: 'audio/m4a' });
+    expect(m4aRes.status).toBe(201);
+    expect(m4aRes.body.attachment.kind).toBe('audio');
+    expect(m4aRes.body.attachment.mimeType).toBe('audio/mp4');
+
     const webmRes = await request(app)
       .post('/api/uploads/attachments')
       .set('Authorization', `Bearer ${parentToken}`)

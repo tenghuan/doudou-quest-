@@ -1670,6 +1670,10 @@ describe('Parent UI workflows', () => {
       });
       expect(stopTrackSpy).toHaveBeenCalled();
       expect(await within(dialog).findByText('家长语音叮嘱.webm')).toBeInTheDocument();
+      // Instant audio preview player must render inside CreateTaskModal
+      const audioEl = dialog.querySelector('audio') as HTMLAudioElement | null;
+      expect(audioEl).toBeTruthy();
+      expect(audioEl?.getAttribute('src')).toBe('/uploads/voice.webm');
 
       // Submit ad-hoc task with both attachments
       fireEvent.change(within(dialog).getByLabelText('任务标题'), {
@@ -1689,6 +1693,99 @@ describe('Parent UI workflows', () => {
           }),
         );
       });
+    } finally {
+      if (origSecure) Object.defineProperty(window, 'isSecureContext', origSecure);
+      (globalThis as { MediaRecorder?: unknown }).MediaRecorder = origMediaRecorder;
+      if (origMediaDevices) Object.defineProperty(navigator, 'mediaDevices', origMediaDevices);
+    }
+  });
+
+  it('cleans up mic stream if CreateTaskModal closes during pending getUserMedia and recovers on recorder error', async () => {
+    window.localStorage.setItem(PARENT_TOKEN_STORAGE_KEY, 'tok-parent');
+    vi.spyOn(api, 'checkParentAuth').mockResolvedValue({ ok: true, deviceLabel: '家长小米手机' });
+    vi.spyOn(api, 'listTemplates').mockResolvedValue([]);
+
+    const origSecure = Object.getOwnPropertyDescriptor(window, 'isSecureContext');
+    const origMediaRecorder = (globalThis as { MediaRecorder?: unknown }).MediaRecorder;
+    const origMediaDevices = Object.getOwnPropertyDescriptor(navigator, 'mediaDevices');
+
+    try {
+      Object.defineProperty(window, 'isSecureContext', { configurable: true, value: true });
+
+      // Part A: unmount while getUserMedia is still pending -> stream tracks stopped on resolve
+      const pendingTrackStop = vi.fn();
+      let resolveStream!: (stream: { getTracks: () => Array<{ stop: () => void }> }) => void;
+      const getUserMediaMock = vi.fn(
+        () =>
+          new Promise<{ getTracks: () => Array<{ stop: () => void }> }>((resolve) => {
+            resolveStream = resolve;
+          }),
+      );
+      Object.defineProperty(navigator, 'mediaDevices', {
+        configurable: true,
+        value: { getUserMedia: getUserMediaMock },
+      });
+
+      const recorderHolder: {
+        current: {
+          onerror: ((e?: unknown) => void) | null;
+          state: 'inactive' | 'recording';
+        } | null;
+      } = { current: null };
+      class ErrorableMediaRecorder {
+        static isTypeSupported = () => true;
+        mimeType = 'audio/webm';
+        state: 'inactive' | 'recording' = 'inactive';
+        ondataavailable: ((e: { data: Blob }) => void) | null = null;
+        onstop: (() => void) | null = null;
+        onerror: ((e?: unknown) => void) | null = null;
+        constructor() {
+          recorderHolder.current = this;
+        }
+        start() {
+          this.state = 'recording';
+        }
+        stop() {
+          this.state = 'inactive';
+        }
+      }
+      (globalThis as { MediaRecorder?: unknown }).MediaRecorder = ErrorableMediaRecorder;
+
+      renderParentApp('/parent/tasks');
+      fireEvent.click(await screen.findByRole('button', { name: /\+ 派发任务/ }));
+      const dialogA = screen.getByRole('dialog', { name: '派发任务' });
+      fireEvent.click(within(dialogA).getByRole('button', { name: /录制语音/ }));
+      // Double-click while getUserMedia pending must not call getUserMedia twice
+      fireEvent.click(within(dialogA).getByRole('button', { name: /录制语音|请求麦克风/ }));
+      expect(getUserMediaMock).toHaveBeenCalledTimes(1);
+
+      // Close modal before getUserMedia resolves
+      fireEvent.click(within(dialogA).getByRole('button', { name: '取消' }));
+      resolveStream({ getTracks: () => [{ stop: pendingTrackStop }] });
+      await waitFor(() => {
+        expect(pendingTrackStop).toHaveBeenCalledTimes(1);
+      });
+
+      // Part B: recorder.onerror resets recording state and re-enables submit
+      const errTrackStop = vi.fn();
+      Object.defineProperty(navigator, 'mediaDevices', {
+        configurable: true,
+        value: {
+          getUserMedia: vi.fn(async () => ({ getTracks: () => [{ stop: errTrackStop }] })),
+        },
+      });
+      fireEvent.click(screen.getByRole('button', { name: /\+ 派发任务/ }));
+      const dialogB = screen.getByRole('dialog', { name: '派发任务' });
+      fireEvent.click(within(dialogB).getByRole('button', { name: /录制语音/ }));
+      await within(dialogB).findByRole('button', { name: /停止录音/ });
+
+      expect(recorderHolder.current?.onerror).toBeTypeOf('function');
+      recorderHolder.current?.onerror?.(new Event('error'));
+
+      await waitFor(() => {
+        expect(within(dialogB).getByRole('button', { name: /录制语音/ })).toBeInTheDocument();
+      });
+      expect(errTrackStop).toHaveBeenCalled();
     } finally {
       if (origSecure) Object.defineProperty(window, 'isSecureContext', origSecure);
       (globalThis as { MediaRecorder?: unknown }).MediaRecorder = origMediaRecorder;

@@ -185,6 +185,12 @@ class MainActivity : AppCompatActivity() {
 
         webView.addJavascriptInterface(ParentJsBridge(applicationContext), JS_BRIDGE_NAME)
 
+        webView.setDownloadListener { url, _, _, _, _ ->
+            if (ServerConfig.isDownloadUrlAllowed(url, serverConfig.getBaseUrl())) {
+                openExternalUri(Uri.parse(url))
+            }
+        }
+
         webView.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(
                 view: WebView?,
@@ -247,7 +253,11 @@ class MainActivity : AppCompatActivity() {
                 this@MainActivity.filePathCallback = filePathCallback
 
                 val chooserIntent = try {
-                    fileChooserParams?.createIntent()
+                    fileChooserParams?.createIntent()?.apply {
+                        if (fileChooserParams.mode == FileChooserParams.MODE_OPEN_MULTIPLE) {
+                            putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                        }
+                    }
                 } catch (_: RuntimeException) {
                     null
                 } ?: Intent(Intent.ACTION_GET_CONTENT).apply {
