@@ -147,6 +147,15 @@ class ServerConfig(context: Context) {
             }
         }
 
+        fun isAudioCaptureOriginAllowed(originUrl: String?, configuredBaseUrl: String?): Boolean {
+            val origin = originUrl?.trim()
+            val base = configuredBaseUrl?.trim()
+            if (origin.isNullOrEmpty() || base.isNullOrEmpty()) {
+                return false
+            }
+            return isSameOrigin(origin, base)
+        }
+
         private fun effectivePort(scheme: String, port: Int): Int {
             if (port != -1) return port
             return if (scheme == "https") 443 else 80

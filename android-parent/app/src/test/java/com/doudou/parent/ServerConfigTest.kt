@@ -105,4 +105,62 @@ class ServerConfigTest {
             ServerConfig.toWebSocketUrl("1.2.3.4:8080", "   ")
         }
     }
+
+    @Test
+    fun checksAudioCaptureOriginAllowedStrictly() {
+        assertTrue(
+            ServerConfig.isAudioCaptureOriginAllowed(
+                "https://tenghuan724.com.cn",
+                "https://tenghuan724.com.cn",
+            ),
+        )
+        assertTrue(
+            ServerConfig.isAudioCaptureOriginAllowed(
+                "https://tenghuan724.com.cn/",
+                "https://tenghuan724.com.cn/parent",
+            ),
+        )
+        assertTrue(
+            ServerConfig.isAudioCaptureOriginAllowed(
+                "http://1.2.3.4:8080",
+                "1.2.3.4:8080",
+            ),
+        )
+        assertFalse(
+            ServerConfig.isAudioCaptureOriginAllowed(
+                "https://evil.example.com",
+                "https://tenghuan724.com.cn",
+            ),
+        )
+        assertFalse(
+            ServerConfig.isAudioCaptureOriginAllowed(
+                "http://tenghuan724.com.cn",
+                "https://tenghuan724.com.cn",
+            ),
+        )
+        assertFalse(
+            ServerConfig.isAudioCaptureOriginAllowed(
+                null,
+                "https://tenghuan724.com.cn",
+            ),
+        )
+        assertFalse(
+            ServerConfig.isAudioCaptureOriginAllowed(
+                "https://tenghuan724.com.cn",
+                null,
+            ),
+        )
+        assertFalse(
+            ServerConfig.isAudioCaptureOriginAllowed(
+                "   ",
+                "https://tenghuan724.com.cn",
+            ),
+        )
+        assertFalse(
+            ServerConfig.isAudioCaptureOriginAllowed(
+                "https://tenghuan724.com.cn",
+                "   ",
+            ),
+        )
+    }
 }
