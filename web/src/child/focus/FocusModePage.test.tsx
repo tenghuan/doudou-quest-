@@ -1058,4 +1058,31 @@ describe('FocusModePage & useFocusGuard', () => {
       expect(mockReleaseWakeLock).toHaveBeenCalledTimes(1);
     });
   });
+
+  it('displays collapsible reference attachments on FocusModePage when task includes parent attachments', async () => {
+    const taskWithAtt = makeTask({
+      id: 'task-focus-att',
+      title: '听力跟读练习',
+      focusMode: 'offscreen_timer',
+      status: 'focusing',
+      attachments: [
+        {
+          id: 'fa-1',
+          url: '/uploads/listen.mp3',
+          kind: 'audio',
+          name: '课文朗读.mp3',
+          mimeType: 'audio/mpeg',
+          sizeBytes: 64000,
+        },
+      ],
+    });
+    vi.spyOn(api, 'getFocusStatus').mockResolvedValue(
+      makeFocusStatus({ task: taskWithAtt, elapsedSeconds: 30 }),
+    );
+
+    renderFocusPage('task-focus-att');
+    const toggleBtn = await screen.findByRole('button', { name: /参考资料.*1/ });
+    fireEvent.click(toggleBtn);
+    expect(document.querySelector('audio[src="/uploads/listen.mp3"]')).toBeTruthy();
+  });
 });

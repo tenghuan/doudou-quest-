@@ -1,21 +1,39 @@
-import { useCallback, useEffect, useId, useState, type FormEvent } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type FormEvent,
+} from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
+  FileText,
+  Film,
+  Image as ImageIcon,
   Loader2,
+  Mic,
+  Music,
+  Paperclip,
   RefreshCw,
   Repeat,
+  Square,
   Trash2,
   X,
 } from 'lucide-react';
 import type {
   FocusMode,
+  TaskAttachmentDTO,
   TaskConflictDTO,
   TaskTemplateDTO,
   TimingSemantic,
   VerificationType,
 } from '@doudou/shared';
+import { TaskAttachmentsView } from '../components/TaskAttachmentsView';
 import { ApiError, api, type CreateAdhocTaskPayload } from '../lib/api';
+import { compressImage } from '../lib/imageCompress';
 import {
   FOCUS_MODE_LABELS,
   VERIFICATION_LABELS,
@@ -24,6 +42,33 @@ import {
 } from '../child/childTime';
 import { useParentAuth } from './ParentAuthGate';
 import { useParentRealtime } from './ParentLayout';
+
+const MAX_TASK_ATTACHMENTS = 6;
+const MAX_VOICE_SECONDS = 180;
+
+interface PendingAttachmentItem {
+  localId: string;
+  name: string;
+  uploading: boolean;
+  error: string | null;
+  attachment: TaskAttachmentDTO | null;
+}
+
+function pickSupportedRecorderMime(): string | undefined {
+  if (typeof MediaRecorder === 'undefined' || typeof MediaRecorder.isTypeSupported !== 'function') {
+    return undefined;
+  }
+  const candidates = ['audio/mp4', 'audio/webm;codecs=opus', 'audio/webm', 'audio/ogg'];
+  return candidates.find((mime) => MediaRecorder.isTypeSupported(mime));
+}
+
+function extFromAudioMime(mime: string): string {
+  const lower = mime.toLowerCase();
+  if (lower.includes('mp4') || lower.includes('m4a')) return '.m4a';
+  if (lower.includes('ogg')) return '.ogg';
+  if (lower.includes('wav')) return '.wav';
+  return '.webm';
+}
 
 function formatConflictRange(conflict: TaskConflictDTO): string {
   const startHhmm = formatShanghaiHhmm(conflict.plannedStartAt);
@@ -71,6 +116,7 @@ function CreateTaskModal({ onClose, onCreated }: CreateTaskModalProps) {
   const beadsId = useId();
   const startId = useId();
   const deadlineId = useId();
+  const attachmentInputId = useId();
 
   const [mode, setMode] = useState<'adhoc' | 'template'>('adhoc');
   const [title, setTitle] = useState('');
@@ -84,6 +130,205 @@ function CreateTaskModal({ onClose, onCreated }: CreateTaskModalProps) {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [conflicts, setConflicts] = useState<TaskConflictDTO[] | null>(null);
+
+  const [attachmentItems, setAttachmentItems] = useState<PendingAttachmentItem[]>([]);
+  const [attachmentNotice, setAttachmentNotice] = useState<string | null>(null);
+  const [recording, setRecording] = useState(false);
+  const [recordingSeconds, setRecordingSeconds] = useState(0);
+  const [voiceNotice, setVoiceNotice] = useState<string | null>(null);
+
+  const attachmentItemsRef = useRef<PendingAttachmentItem[]>([]);
+  const localAttSeqRef = useRef(0);
+  const mountedRef = useRef(true);
+  const recorderRef = useRef<MediaRecorder | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const recordTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const recordChunksRef = useRef<Blob[]>([]);
+
+  const updateAttachmentItems = (
+    updater: (prev: PendingAttachmentItem[]) => PendingAttachmentItem[],
+  ) => {
+    const next = updater(attachmentItemsRef.current);
+    attachmentItemsRef.current = next;
+    if (mountedRef.current) {
+      setAttachmentItems(next);
+    }
+  };
+
+  const stopMediaResources = () => {
+    if (recordTimerRef.current) {
+      clearInterval(recordTimerRef.current);
+      recordTimerRef.current = null;
+    }
+    if (streamRef.current) {
+      for (const track of streamRef.current.getTracks()) {
+        track.stop();
+      }
+      streamRef.current = null;
+    }
+  };
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (recorderRef.current && recorderRef.current.state !== 'inactive') {
+        try {
+          recorderRef.current.stop();
+        } catch {
+          // ignore cleanup stop errors
+        }
+      }
+      recorderRef.current = null;
+      stopMediaResources();
+    };
+  }, []);
+
+  const hasUploadingAttachment = attachmentItems.some((item) => item.uploading);
+  const uploadedAttachments = attachmentItems
+    .filter((item) => item.attachment !== null && !item.uploading && !item.error)
+    .map((item) => item.attachment!);
+
+  const uploadSingleFile = async (fileOrBlob: Blob, filename: string, isImage: boolean) => {
+    localAttSeqRef.current += 1;
+    const localId = `att-local-${localAttSeqRef.current}`;
+    updateAttachmentItems((prev) => [
+      ...prev,
+      { localId, name: filename, uploading: true, error: null, attachment: null },
+    ]);
+
+    try {
+      const payloadBlob = isImage && fileOrBlob instanceof File ? await compressImage(fileOrBlob) : fileOrBlob;
+      const res = await api.uploadAttachment(token, payloadBlob, filename);
+      updateAttachmentItems((prev) =>
+        prev.map((item) =>
+          item.localId === localId
+            ? {
+                ...item,
+                name: res.attachment.name,
+                uploading: false,
+                error: null,
+                attachment: res.attachment,
+              }
+            : item,
+        ),
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '附件上传失败';
+      updateAttachmentItems((prev) =>
+        prev.map((item) =>
+          item.localId === localId ? { ...item, uploading: false, error: msg } : item,
+        ),
+      );
+    }
+  };
+
+  const handleAttachmentFilesChange = (e: ChangeEvent<HTMLInputElement>) => {
+    const selected = Array.from(e.target.files ?? []);
+    e.target.value = '';
+    if (selected.length === 0) {
+      return;
+    }
+    setVoiceNotice(null);
+    const remaining = Math.max(0, MAX_TASK_ATTACHMENTS - attachmentItemsRef.current.length);
+    if (remaining === 0) {
+      setAttachmentNotice(`最多可附带 ${MAX_TASK_ATTACHMENTS} 个资料，请先移除不需要的附件`);
+      return;
+    }
+    let accepted = selected;
+    if (selected.length > remaining) {
+      accepted = selected.slice(0, remaining);
+      setAttachmentNotice(`最多可附带 ${MAX_TASK_ATTACHMENTS} 个资料，已自动保留前 ${MAX_TASK_ATTACHMENTS} 个`);
+    } else {
+      setAttachmentNotice(null);
+    }
+    for (const file of accepted) {
+      void uploadSingleFile(file, file.name || '附件', file.type.startsWith('image/'));
+    }
+  };
+
+  const handleRemoveAttachment = (localId: string) => {
+    updateAttachmentItems((prev) => prev.filter((item) => item.localId !== localId));
+    setAttachmentNotice(null);
+  };
+
+  const handleStopRecording = () => {
+    const recorder = recorderRef.current;
+    if (recorder && recorder.state !== 'inactive') {
+      recorder.stop();
+    }
+  };
+
+  const handleStartRecording = async () => {
+    setVoiceNotice(null);
+    if (attachmentItemsRef.current.length >= MAX_TASK_ATTACHMENTS) {
+      setAttachmentNotice(`最多可附带 ${MAX_TASK_ATTACHMENTS} 个资料，请先移除后再录音`);
+      return;
+    }
+    const canRecord =
+      typeof window !== 'undefined' &&
+      window.isSecureContext &&
+      typeof navigator !== 'undefined' &&
+      Boolean(navigator.mediaDevices?.getUserMedia) &&
+      typeof MediaRecorder !== 'undefined';
+
+    if (!canRecord) {
+      setVoiceNotice(
+        '当前为 HTTP 连接或设备暂不支持网页直接录音；可先用手机录音机录好后点「添加资料」上传本地音频，域名备案切换 HTTPS 后即可直接录音。',
+      );
+      return;
+    }
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      streamRef.current = stream;
+      const preferredMime = pickSupportedRecorderMime();
+      const recorder = preferredMime
+        ? new MediaRecorder(stream, { mimeType: preferredMime })
+        : new MediaRecorder(stream);
+      recorderRef.current = recorder;
+      recordChunksRef.current = [];
+
+      recorder.ondataavailable = (ev: BlobEvent) => {
+        if (ev.data && ev.data.size > 0) {
+          recordChunksRef.current.push(ev.data);
+        }
+      };
+
+      recorder.onstop = () => {
+        const chunks = recordChunksRef.current;
+        const finalMime = recorder.mimeType || preferredMime || 'audio/webm';
+        recorderRef.current = null;
+        stopMediaResources();
+        if (mountedRef.current) {
+          setRecording(false);
+          setRecordingSeconds(0);
+        }
+        if (mountedRef.current && chunks.length > 0) {
+          const blob = new Blob(chunks, { type: finalMime });
+          const ext = extFromAudioMime(finalMime);
+          void uploadSingleFile(blob, `家长语音叮嘱${ext}`, false);
+        }
+      };
+
+      recorder.start();
+      setRecording(true);
+      setRecordingSeconds(0);
+      recordTimerRef.current = setInterval(() => {
+        setRecordingSeconds((prev) => {
+          const next = prev + 1;
+          if (next >= MAX_VOICE_SECONDS) {
+            handleStopRecording();
+          }
+          return next;
+        });
+      }, 1000);
+    } catch {
+      stopMediaResources();
+      setRecording(false);
+      setVoiceNotice('无法访问麦克风，请检查 App 麦克风权限，或改用「添加资料」上传本地音频。');
+    }
+  };
 
   const clearConflictState = () => {
     if (conflicts) {
@@ -209,6 +454,7 @@ function CreateTaskModal({ onClose, onCreated }: CreateTaskModalProps) {
         baseBeads: validated.baseBeads,
         latestDeadlineHhmm: validated.latestDeadlineHhmm,
         ...(validated.trimmedStart ? { plannedStartHhmm: validated.trimmedStart } : {}),
+        ...(uploadedAttachments.length > 0 ? { attachments: uploadedAttachments } : {}),
       });
       return;
     }
@@ -228,6 +474,7 @@ function CreateTaskModal({ onClose, onCreated }: CreateTaskModalProps) {
         latestDeadlineHhmm: validated.latestDeadlineHhmm,
         isDailyRepeat: true,
         active: true,
+        ...(uploadedAttachments.length > 0 ? { attachments: uploadedAttachments } : {}),
       });
       onCreated('template', validated.title);
     } catch (err) {
@@ -254,6 +501,7 @@ function CreateTaskModal({ onClose, onCreated }: CreateTaskModalProps) {
       baseBeads: validated.baseBeads,
       latestDeadlineHhmm: validated.latestDeadlineHhmm,
       ...(validated.trimmedStart ? { plannedStartHhmm: validated.trimmedStart } : {}),
+      ...(uploadedAttachments.length > 0 ? { attachments: uploadedAttachments } : {}),
       allowConflict: true,
     });
   };
@@ -508,6 +756,116 @@ function CreateTaskModal({ onClose, onCreated }: CreateTaskModalProps) {
             </div>
           ) : null}
 
+          {/* Optional reference attachments & voice memo */}
+          <div className="space-y-2 rounded-2xl border border-line bg-cream/55 p-3">
+            <div className="flex items-center justify-between gap-2">
+              <span className="flex items-center gap-1.5 text-xs font-medium text-ink">
+                <Paperclip className="h-3.5 w-3.5 text-lavender-deep" />
+                <span>参考资料（可选，图片/文档/音频/视频）</span>
+              </span>
+              <span className="text-[11px] tabular-nums text-ink-muted">
+                {attachmentItems.length} / {MAX_TASK_ATTACHMENTS}
+              </span>
+            </div>
+
+            <input
+              id={attachmentInputId}
+              type="file"
+              accept="image/*,audio/*,video/*,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt"
+              multiple
+              onChange={handleAttachmentFilesChange}
+              className="sr-only"
+            />
+
+            <div className="grid grid-cols-2 gap-2">
+              <label
+                htmlFor={attachmentInputId}
+                className="inline-flex min-h-[44px] cursor-pointer items-center justify-center gap-1.5 rounded-full border border-line bg-paper px-3 text-xs font-medium text-ink transition hover:bg-cream-deep"
+              >
+                <Paperclip className="h-3.5 w-3.5 text-mint-deep" />
+                <span>添加资料</span>
+              </label>
+
+              {recording ? (
+                <button
+                  type="button"
+                  onClick={handleStopRecording}
+                  className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-full bg-blush px-3 text-xs font-semibold text-ink transition hover:bg-blush-deep/65"
+                >
+                  <Square className="h-3.5 w-3.5 fill-current" />
+                  <span className="tabular-nums">停止录音 ({recordingSeconds}s)</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={attachmentItems.length >= MAX_TASK_ATTACHMENTS}
+                  onClick={() => void handleStartRecording()}
+                  className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-full border border-blush-deep/50 bg-blush/25 px-3 text-xs font-medium text-ink transition hover:bg-blush/45 disabled:opacity-50"
+                >
+                  <Mic className="h-3.5 w-3.5 text-blush-deep" />
+                  <span>录制语音</span>
+                </button>
+              )}
+            </div>
+
+            {attachmentNotice ? (
+              <p role="status" className="text-[11px] text-ink-muted">
+                {attachmentNotice}
+              </p>
+            ) : null}
+
+            {voiceNotice ? (
+              <p
+                role="status"
+                className="rounded-xl border border-amber-soft-deep/50 bg-amber-soft/40 px-2.5 py-2 text-[11px] leading-relaxed text-ink"
+              >
+                {voiceNotice}
+              </p>
+            ) : null}
+
+            {attachmentItems.length > 0 ? (
+              <ul className="space-y-1.5">
+                {attachmentItems.map((item) => {
+                  const kind = item.attachment?.kind;
+                  return (
+                    <li
+                      key={item.localId}
+                      className="flex items-center justify-between gap-2 rounded-xl border border-line bg-paper px-2.5 py-1.5 text-xs"
+                    >
+                      <span className="flex min-w-0 items-center gap-1.5">
+                        {item.uploading ? (
+                          <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-mint-deep" />
+                        ) : kind === 'image' ? (
+                          <ImageIcon className="h-3.5 w-3.5 shrink-0 text-blush-deep" />
+                        ) : kind === 'audio' ? (
+                          <Music className="h-3.5 w-3.5 shrink-0 text-lavender-deep" />
+                        ) : kind === 'video' ? (
+                          <Film className="h-3.5 w-3.5 shrink-0 text-amber-soft-deep" />
+                        ) : (
+                          <FileText className="h-3.5 w-3.5 shrink-0 text-mint-deep" />
+                        )}
+                        <span className="truncate text-ink">{item.name}</span>
+                        {item.error ? (
+                          <span className="shrink-0 text-[11px] text-blush-deep">
+                            ({item.error})
+                          </span>
+                        ) : null}
+                      </span>
+                      <button
+                        type="button"
+                        aria-label={`移除附件 ${item.name}`}
+                        onClick={() => handleRemoveAttachment(item.localId)}
+                        className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-ink-muted hover:bg-blush/35 hover:text-ink"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            ) : null}
+          </div>
+
           {error ? (
             <p
               role="alert"
@@ -528,7 +886,7 @@ function CreateTaskModal({ onClose, onCreated }: CreateTaskModalProps) {
             </button>
             <button
               type="submit"
-              disabled={submitting}
+              disabled={submitting || hasUploadingAttachment || recording}
               className="inline-flex min-h-[46px] flex-1 items-center justify-center gap-1.5 rounded-full bg-mint text-sm font-semibold text-ink transition hover:bg-mint-deep/60 disabled:opacity-60"
             >
               {submitting ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
@@ -751,6 +1109,8 @@ export function TaskManagePage() {
                   />
                 </button>
               </div>
+
+              <TaskAttachmentsView attachments={tpl.attachments} compact />
 
               <div className="flex justify-end border-t border-line/70 pt-2">
                 <button

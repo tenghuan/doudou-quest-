@@ -5,8 +5,11 @@ import {
   ArrowLeft,
   Camera,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Clock,
   Lock,
+  Paperclip,
   PauseCircle,
   Play,
   RefreshCw,
@@ -15,6 +18,7 @@ import {
   Sparkles,
 } from 'lucide-react';
 import type { TaskInstanceDTO } from '@doudou/shared';
+import { TaskAttachmentsView } from '../../components/TaskAttachmentsView';
 import { ApiError, api, type FocusStatusResponse } from '../../lib/api';
 import {
   FOCUS_MODE_LABELS,
@@ -59,6 +63,7 @@ export function FocusModePage() {
   const [actionBusy, setActionBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [submitModalOpen, setSubmitModalOpen] = useState(false);
+  const [attachmentsOpen, setAttachmentsOpen] = useState(false);
 
   const taskRef = useRef<TaskInstanceDTO | null>(null);
   const wasHiddenRef = useRef(false);
@@ -559,6 +564,12 @@ export function FocusModePage() {
               )}
             </div>
 
+            {task.attachments && task.attachments.length > 0 ? (
+              <div className="rounded-2xl border border-white/10 bg-white/5 p-3.5 text-left">
+                <TaskAttachmentsView attachments={task.attachments} dark compact />
+              </div>
+            ) : null}
+
             {actionError ? (
               <p
                 role="alert"
@@ -755,6 +766,32 @@ export function FocusModePage() {
             <p className="rounded-full border border-[#d3e7df]/30 bg-[#d3e7df]/10 px-4 py-1.5 text-sm text-[#d3e7df]">
               已超预计时长 +{formatMmSs(overtimeSeconds)}，继续保持专注
             </p>
+          ) : null}
+
+          {task.attachments && task.attachments.length > 0 ? (
+            <div className="w-full rounded-2xl border border-white/15 bg-white/5 px-4 py-2 text-left">
+              <button
+                type="button"
+                aria-expanded={attachmentsOpen}
+                onClick={() => setAttachmentsOpen((prev) => !prev)}
+                className="flex min-h-[44px] w-full items-center justify-between gap-2 text-xs font-medium text-[#f6f1eb]"
+              >
+                <span className="inline-flex items-center gap-1.5">
+                  <Paperclip className="h-3.5 w-3.5 text-[#f6e3bf]" />
+                  <span>参考资料（{task.attachments.length}）</span>
+                </span>
+                {attachmentsOpen ? (
+                  <ChevronUp className="h-4 w-4 text-[#c7bfc4]" />
+                ) : (
+                  <ChevronDown className="h-4 w-4 text-[#c7bfc4]" />
+                )}
+              </button>
+              {attachmentsOpen ? (
+                <div className="pb-2">
+                  <TaskAttachmentsView attachments={task.attachments} dark compact />
+                </div>
+              ) : null}
+            </div>
           ) : null}
         </main>
 

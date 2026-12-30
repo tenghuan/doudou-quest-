@@ -741,4 +741,70 @@ describe('Child TodayPlanPage', () => {
       await screen.findByText('家长回复了「数学同步练习」：继续加油哦！'),
     ).toBeInTheDocument();
   });
+
+  it('renders parent task attachments (image, audio, video, document) on child task cards and opens image in PhotoLightbox', async () => {
+    const taskWithAttachments = makeTask({
+      id: 't-att',
+      title: '完成英语听读练习',
+      attachments: [
+        {
+          id: 'a-img',
+          url: '/uploads/teacher-shot.jpg',
+          kind: 'image',
+          name: '老师要求截图.jpg',
+          mimeType: 'image/jpeg',
+          sizeBytes: 51200,
+        },
+        {
+          id: 'a-audio',
+          url: '/uploads/unit3.mp3',
+          kind: 'audio',
+          name: 'Unit3听力.mp3',
+          mimeType: 'audio/mpeg',
+          sizeBytes: 102400,
+        },
+        {
+          id: 'a-video',
+          url: '/uploads/demo.mp4',
+          kind: 'video',
+          name: '示范视频.mp4',
+          mimeType: 'video/mp4',
+          sizeBytes: 512000,
+        },
+        {
+          id: 'a-doc',
+          url: '/uploads/worksheet.pdf',
+          kind: 'document',
+          name: '练习题.pdf',
+          mimeType: 'application/pdf',
+          sizeBytes: 81920,
+        },
+      ],
+    });
+
+    vi.spyOn(api, 'getTodayTasks').mockResolvedValue({
+      date: '2026-12-25',
+      tasks: [taskWithAttachments],
+      reworkTasks: [],
+    });
+    vi.spyOn(api, 'getWishes').mockResolvedValue({
+      wishes: [],
+      pinnedWish: null,
+      wishPoints: 10,
+    });
+    vi.spyOn(api, 'getBeadState').mockResolvedValue(makeCanvasState());
+
+    renderChildApp();
+    const card = await screen.findByTestId('task-card-t-att');
+
+    expect(within(card).getByText('练习题.pdf')).toBeInTheDocument();
+    expect(card.querySelector('audio[src="/uploads/unit3.mp3"]')).toBeTruthy();
+    const videoEl = card.querySelector('video[src="/uploads/demo.mp4"]') as HTMLVideoElement | null;
+    expect(videoEl).toBeTruthy();
+    expect(videoEl?.playsInline).toBe(true);
+
+    // Clicking attachment image opens PhotoLightbox
+    fireEvent.click(within(card).getByRole('button', { name: /放大查看 老师要求截图\.jpg/ }));
+    expect(screen.getByRole('dialog', { name: '照片放大查看' })).toBeInTheDocument();
+  });
 });

@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import type { BeadWalletDTO, TaskInstanceDTO, WishDTO } from '@doudou/shared';
 import { CommentThread } from '../components/CommentThread';
+import { TaskAttachmentsView } from '../components/TaskAttachmentsView';
 import { api } from '../lib/api';
 import { BufferPromptCard } from './BufferPromptCard';
 import { useChildRealtime } from './ChildLayout';
@@ -361,6 +362,7 @@ export function TodayPlanPage() {
                     <span>去补交照片</span>
                   </Link>
                 </div>
+                <TaskAttachmentsView attachments={task.attachments} compact />
                 <CommentThread
                   comments={task.comments}
                   role="child"
@@ -528,6 +530,8 @@ export function TodayPlanPage() {
                       error={bufferErrors[task.id] ?? null}
                     />
                   ) : null}
+
+                  <TaskAttachmentsView attachments={task.attachments} />
 
                   <CommentThread
                     comments={task.comments}

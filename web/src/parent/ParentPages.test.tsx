@@ -34,6 +34,10 @@ vi.mock('../lib/wsClient', () => ({
   createWsClient: (...args: unknown[]) => (mockCreateWsClient as (...a: unknown[]) => unknown)(...args),
 }));
 
+vi.mock('../lib/imageCompress', () => ({
+  compressImage: vi.fn(async (file: File) => new Blob([file], { type: 'image/jpeg' })),
+}));
+
 function emitWsEvent(event: RealtimeEvent) {
   wsAnyHandlers.forEach((fn) => fn(event));
 }
@@ -1569,5 +1573,126 @@ describe('Parent UI workflows', () => {
     fireEvent.touchEnd(stage, { touches: [] });
     fireEvent.doubleClick(stage);
     expect(resetBtn).toHaveTextContent('250%');
+  });
+
+  it('TaskManagePage supports uploading attachments, graceful HTTP voice fallback, and MediaRecorder voice memo upload', async () => {
+    window.localStorage.setItem(PARENT_TOKEN_STORAGE_KEY, 'tok-parent');
+    vi.spyOn(api, 'checkParentAuth').mockResolvedValue({ ok: true, deviceLabel: '家长小米手机' });
+    vi.spyOn(api, 'listTemplates').mockResolvedValue([]);
+
+    const pdfAttachment = {
+      id: 'att-pdf-1',
+      url: '/uploads/sheet.pdf',
+      kind: 'document' as const,
+      name: '数学卷子.pdf',
+      mimeType: 'application/pdf',
+      sizeBytes: 12000,
+    };
+    const voiceAttachment = {
+      id: 'att-voice-1',
+      url: '/uploads/voice.webm',
+      kind: 'audio' as const,
+      name: '家长语音叮嘱.webm',
+      mimeType: 'audio/webm',
+      sizeBytes: 8400,
+    };
+
+    const uploadAttSpy = vi
+      .spyOn(api, 'uploadAttachment')
+      .mockResolvedValueOnce({ attachment: pdfAttachment })
+      .mockResolvedValueOnce({ attachment: voiceAttachment });
+    const createAdhocSpy = vi.spyOn(api, 'createAdhocTask').mockResolvedValue(
+      makeTask({
+        id: 't-with-att',
+        title: '完成试卷',
+        attachments: [pdfAttachment, voiceAttachment],
+      }),
+    );
+
+    const origSecure = Object.getOwnPropertyDescriptor(window, 'isSecureContext');
+    const origMediaRecorder = (globalThis as { MediaRecorder?: unknown }).MediaRecorder;
+    const origMediaDevices = Object.getOwnPropertyDescriptor(navigator, 'mediaDevices');
+
+    try {
+      // 1. Non-secure HTTP context -> tapping 录制语音 shows calm fallback guidance
+      Object.defineProperty(window, 'isSecureContext', { configurable: true, value: false });
+      renderParentApp('/parent/tasks');
+
+      fireEvent.click(await screen.findByRole('button', { name: /\+ 派发任务/ }));
+      const dialog = screen.getByRole('dialog', { name: '派发任务' });
+      fireEvent.click(within(dialog).getByRole('button', { name: /录制语音/ }));
+      expect(await within(dialog).findByText(/HTTPS/)).toBeInTheDocument();
+
+      // Upload a PDF file
+      const fileInput = dialog.querySelector('input[type="file"]') as HTMLInputElement;
+      expect(fileInput).toBeTruthy();
+      expect(fileInput.multiple).toBe(true);
+      const pdfFile = new File(['%PDF-1.4'], '数学卷子.pdf', { type: 'application/pdf' });
+      fireEvent.change(fileInput, { target: { files: [pdfFile] } });
+
+      await waitFor(() => {
+        expect(uploadAttSpy).toHaveBeenCalledTimes(1);
+      });
+      expect(await within(dialog).findByText('数学卷子.pdf')).toBeInTheDocument();
+
+      // 2. Secure context with mocked MediaRecorder -> start & stop records and uploads voice memo
+      const stopTrackSpy = vi.fn();
+      const mockStream = { getTracks: () => [{ stop: stopTrackSpy }] };
+      Object.defineProperty(window, 'isSecureContext', { configurable: true, value: true });
+      Object.defineProperty(navigator, 'mediaDevices', {
+        configurable: true,
+        value: { getUserMedia: vi.fn(async () => mockStream) },
+      });
+
+      class FakeMediaRecorder {
+        static isTypeSupported = () => true;
+        mimeType = 'audio/webm';
+        state: 'inactive' | 'recording' = 'inactive';
+        ondataavailable: ((e: { data: Blob }) => void) | null = null;
+        onstop: (() => void) | null = null;
+        start() {
+          this.state = 'recording';
+        }
+        stop() {
+          this.state = 'inactive';
+          this.ondataavailable?.({ data: new Blob(['audio-bytes'], { type: 'audio/webm' }) });
+          this.onstop?.();
+        }
+      }
+      (globalThis as { MediaRecorder?: unknown }).MediaRecorder = FakeMediaRecorder;
+
+      fireEvent.click(within(dialog).getByRole('button', { name: /录制语音/ }));
+      const stopBtn = await within(dialog).findByRole('button', { name: /停止录音/ });
+      fireEvent.click(stopBtn);
+
+      await waitFor(() => {
+        expect(uploadAttSpy).toHaveBeenCalledTimes(2);
+      });
+      expect(stopTrackSpy).toHaveBeenCalled();
+      expect(await within(dialog).findByText('家长语音叮嘱.webm')).toBeInTheDocument();
+
+      // Submit ad-hoc task with both attachments
+      fireEvent.change(within(dialog).getByLabelText('任务标题'), {
+        target: { value: '完成试卷' },
+      });
+      fireEvent.change(within(dialog).getByLabelText('最晚截止时间'), {
+        target: { value: '20:30' },
+      });
+      fireEvent.click(within(dialog).getByRole('button', { name: '确认派发' }));
+
+      await waitFor(() => {
+        expect(createAdhocSpy).toHaveBeenCalledWith(
+          'tok-parent',
+          expect.objectContaining({
+            title: '完成试卷',
+            attachments: [pdfAttachment, voiceAttachment],
+          }),
+        );
+      });
+    } finally {
+      if (origSecure) Object.defineProperty(window, 'isSecureContext', origSecure);
+      (globalThis as { MediaRecorder?: unknown }).MediaRecorder = origMediaRecorder;
+      if (origMediaDevices) Object.defineProperty(navigator, 'mediaDevices', origMediaDevices);
+    }
   });
 });

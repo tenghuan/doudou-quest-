@@ -6,6 +6,7 @@ import type {
   FocusSessionDTO,
   LiveStatusDTO,
   PlacedCellDTO,
+  TaskAttachmentDTO,
   TaskConflictDTO,
   TaskInstanceDTO,
   TaskTemplateDTO,
@@ -132,6 +133,7 @@ export interface CreateTemplatePayload {
   isDailyRepeat?: boolean;
   active?: boolean;
   sortOrder?: number;
+  attachments?: TaskAttachmentDTO[];
 }
 
 export interface CreateAdhocTaskPayload {
@@ -149,6 +151,7 @@ export interface CreateAdhocTaskPayload {
   latestDeadlineHhmm?: string;
   sortOrder?: number;
   allowConflict?: boolean;
+  attachments?: TaskAttachmentDTO[];
 }
 
 export interface ParentLoginResponse {
@@ -283,6 +286,18 @@ export const api = {
       method: 'POST',
       body: form,
     });
+  },
+  uploadAttachment: (token: string, blob: Blob, filename: string) => {
+    const form = new FormData();
+    form.append('file', blob, filename);
+    return requestJson<{ attachment: TaskAttachmentDTO }>(
+      '/api/uploads/attachments',
+      {
+        method: 'POST',
+        body: form,
+      },
+      token,
+    );
   },
 
   // Child Tasks & Focus

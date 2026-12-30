@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import type { TaskInstanceDTO, TaskStatus } from '@doudou/shared';
 import { CommentThread } from '../components/CommentThread';
+import { TaskAttachmentsView } from '../components/TaskAttachmentsView';
 import { api } from '../lib/api';
 import {
   FOCUS_MODE_LABELS,
@@ -851,6 +852,8 @@ export function LiveDashboardPage() {
                       </div>
                     </div>
                   </div>
+
+                  <TaskAttachmentsView attachments={task.attachments} compact />
 
                   <div className="flex flex-wrap gap-2">
                     <button
