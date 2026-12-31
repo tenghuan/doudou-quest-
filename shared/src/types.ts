@@ -155,10 +155,42 @@ export interface BeadWalletDTO {
   wishPointsBalance: number;
 }
 
+export type PatternTier = 1 | 2 | 3 | 4;
+
+export interface PatternPaletteEntryDTO {
+  hex: string;
+  label: string;
+}
+
+export interface PerlerPatternSummaryDTO {
+  id: string;
+  title: string;
+  tier: PatternTier;
+  tierLabel: string;
+  unlockPoints: number;
+  unlocked: boolean;
+  width: number;
+  height: number;
+  palette: Record<string, PatternPaletteEntryDTO>;
+  rows: string[];
+  totalCells: number;
+}
+
+export interface PatternTierSummaryDTO {
+  tier: PatternTier;
+  label: string;
+  unlockPoints: number;
+  unlocked: boolean;
+  totalCount: number;
+  completedCount: number;
+  remainingPoints: number;
+}
+
 export interface PlacedCellDTO {
   x: number;
   y: number;
   sparkle: boolean;
+  customColor?: string;
 }
 
 export interface CanvasProgressDTO {

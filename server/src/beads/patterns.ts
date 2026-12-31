@@ -1,7 +1,14 @@
-export interface PatternPaletteEntry {
-  hex: string;
-  label: string;
-}
+import type {
+  PatternPaletteEntryDTO,
+  PatternTier,
+  PerlerPatternSummaryDTO,
+} from '@doudou/shared';
+import { NEW_TIER1_PATTERNS, type RawTierPattern } from './patternsTier1';
+import { NEW_TIER2_PATTERNS } from './patternsTier2';
+import { NEW_TIER3_PATTERNS } from './patternsTier3';
+import { NEW_TIER4_PATTERNS } from './patternsTier4';
+
+export type PatternPaletteEntry = PatternPaletteEntryDTO;
 
 export interface PatternCellDef {
   x: number;
@@ -11,9 +18,29 @@ export interface PatternCellDef {
   label: string;
 }
 
+export interface PatternTierMeta {
+  tier: PatternTier;
+  label: string;
+  unlockPoints: number;
+}
+
+export const PATTERN_TIERS: readonly PatternTierMeta[] = [
+  { tier: 1, label: 'Lv.1 萌趣入门', unlockPoints: 0 },
+  { tier: 2, label: 'Lv.2 手作进阶', unlockPoints: 50 },
+  { tier: 3, label: 'Lv.3 创意达人', unlockPoints: 100 },
+  { tier: 4, label: 'Lv.4 大师典藏', unlockPoints: 200 },
+] as const;
+
+const TIER_META_BY_ID = new Map<PatternTier, PatternTierMeta>(
+  PATTERN_TIERS.map((meta) => [meta.tier, meta]),
+);
+
 export interface PerlerPatternDef {
   id: string;
   title: string;
+  tier: PatternTier;
+  tierLabel: string;
+  unlockPoints: number;
   width: number;
   height: number;
   palette: Record<string, PatternPaletteEntry>;
@@ -22,14 +49,11 @@ export interface PerlerPatternDef {
   cells: PatternCellDef[];
 }
 
-interface RawPatternDef {
-  id: string;
-  title: string;
-  palette: Record<string, PatternPaletteEntry>;
-  rows: string[];
-}
-
-function buildPattern(raw: RawPatternDef): PerlerPatternDef {
+function buildPattern(raw: RawTierPattern, tier: PatternTier): PerlerPatternDef {
+  const tierMeta = TIER_META_BY_ID.get(tier);
+  if (!tierMeta) {
+    throw new Error(`Unknown tier ${tier} for pattern "${raw.id}"`);
+  }
   const height = raw.rows.length;
   const width = raw.rows[0]?.length ?? 0;
   const cells: PatternCellDef[] = [];
@@ -61,6 +85,9 @@ function buildPattern(raw: RawPatternDef): PerlerPatternDef {
   return {
     id: raw.id,
     title: raw.title,
+    tier: tierMeta.tier,
+    tierLabel: tierMeta.label,
+    unlockPoints: tierMeta.unlockPoints,
     width,
     height,
     palette: raw.palette,
@@ -70,7 +97,8 @@ function buildPattern(raw: RawPatternDef): PerlerPatternDef {
   };
 }
 
-const RAW_PATTERNS: RawPatternDef[] = [
+// Preserve all 8 legacy patterns verbatim so existing canvas_progress rows stay 100% valid
+const LEGACY_TIER1_PATTERNS: RawTierPattern[] = [
   {
     id: 'cat-paw',
     title: '小猫爪',
@@ -116,31 +144,6 @@ const RAW_PATTERNS: RawPatternDef[] = [
       '.PPPPPPPPPP.',
       '.CCCCCCCCCC.',
       '.BBBBBBBBBB.',
-    ],
-  },
-  {
-    id: 'shiba-inu',
-    title: '柴犬',
-    palette: {
-      D: { hex: '#B8814B', label: '暖棕' },
-      T: { hex: '#D9A46B', label: '柴犬黄' },
-      W: { hex: '#FFF6E8', label: '奶油白' },
-      K: { hex: '#5C4A3E', label: '可可棕' },
-      P: { hex: '#F2A7B3', label: '腮红粉' },
-    },
-    rows: [
-      '.DD......DD.',
-      '.DTD....DTD.',
-      '.TTTDDDDTTT.',
-      '.TTTTTTTTTT.',
-      '.TTWTTTTWTT.',
-      '.TTKTTTTKTT.',
-      'TTWWWWWWWWTT',
-      'TWPWWKKWWPWT',
-      '.TWWKWWKWWT.',
-      '.TTWWWWWWTT.',
-      '..TTTTTTTT..',
-      '...WWWWWW...',
     ],
   },
   {
@@ -191,6 +194,34 @@ const RAW_PATTERNS: RawPatternDef[] = [
       '.GWWWWWWWWG.',
       '..GWWWWWWG..',
       '...GGGGGG...',
+    ],
+  },
+];
+
+const LEGACY_TIER2_PATTERNS: RawTierPattern[] = [
+  {
+    id: 'shiba-inu',
+    title: '柴犬',
+    palette: {
+      D: { hex: '#B8814B', label: '暖棕' },
+      T: { hex: '#D9A46B', label: '柴犬黄' },
+      W: { hex: '#FFF6E8', label: '奶油白' },
+      K: { hex: '#5C4A3E', label: '可可棕' },
+      P: { hex: '#F2A7B3', label: '腮红粉' },
+    },
+    rows: [
+      '.DD......DD.',
+      '.DTD....DTD.',
+      '.TTTDDDDTTT.',
+      '.TTTTTTTTTT.',
+      '.TTWTTTTWTT.',
+      '.TTKTTTTKTT.',
+      'TTWWWWWWWWTT',
+      'TWPWWKKWWPWT',
+      '.TWWKWWKWWT.',
+      '.TTWWWWWWTT.',
+      '..TTTTTTTT..',
+      '...WWWWWW...',
     ],
   },
   {
@@ -273,7 +304,14 @@ const RAW_PATTERNS: RawPatternDef[] = [
   },
 ];
 
-export const CURATED_PATTERNS: PerlerPatternDef[] = RAW_PATTERNS.map(buildPattern);
+export const CURATED_PATTERNS: PerlerPatternDef[] = [
+  ...LEGACY_TIER1_PATTERNS.map((raw) => buildPattern(raw, 1)),
+  ...NEW_TIER1_PATTERNS.map((raw) => buildPattern(raw, 1)),
+  ...LEGACY_TIER2_PATTERNS.map((raw) => buildPattern(raw, 2)),
+  ...NEW_TIER2_PATTERNS.map((raw) => buildPattern(raw, 2)),
+  ...NEW_TIER3_PATTERNS.map((raw) => buildPattern(raw, 3)),
+  ...NEW_TIER4_PATTERNS.map((raw) => buildPattern(raw, 4)),
+];
 
 const PATTERN_BY_ID = new Map(CURATED_PATTERNS.map((pattern) => [pattern.id, pattern]));
 
@@ -283,4 +321,23 @@ export function getPatternById(patternId: string): PerlerPatternDef | undefined 
 
 export function getPatternCellMap(pattern: PerlerPatternDef): Map<string, PatternCellDef> {
   return new Map(pattern.cells.map((cell) => [`${cell.x},${cell.y}`, cell]));
+}
+
+export function toPatternSummary(
+  pattern: PerlerPatternDef,
+  unlocked: boolean,
+): PerlerPatternSummaryDTO {
+  return {
+    id: pattern.id,
+    title: pattern.title,
+    tier: pattern.tier,
+    tierLabel: pattern.tierLabel,
+    unlockPoints: pattern.unlockPoints,
+    unlocked,
+    width: pattern.width,
+    height: pattern.height,
+    palette: pattern.palette,
+    rows: pattern.rows,
+    totalCells: pattern.totalCells,
+  };
 }
