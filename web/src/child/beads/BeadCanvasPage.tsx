@@ -593,6 +593,7 @@ export function BeadCanvasPage() {
                 </div>
 
                 <PixelBoard
+                  key={displayedPattern.id}
                   pattern={displayedPattern}
                   placedCells={placedCells}
                   selectedBeadType={selectedBeadType}

@@ -46,11 +46,16 @@ describe('Bead tier unlocking, rework/wish semantics, immutable sparkle customCo
     const lv3Pattern = CURATED_PATTERNS.find((p) => p.tier === 3)!;
     const lv4Pattern = CURATED_PATTERNS.find((p) => p.tier === 4)!;
 
-    // 1. At 0 pts: GET /api/beads omits cells[] and reports accurate tiers
+    // 1. At 0 pts: GET /api/beads and GET /api/beads/patterns omit cells[] on all 70 patterns and report accurate tiers
     const state0 = await request(app).get('/api/beads');
     expect(state0.status).toBe(200);
     expect(state0.body.patterns).toHaveLength(70);
-    expect('cells' in state0.body.patterns[0]).toBe(false);
+    expect(state0.body.patterns.every((p: Record<string, unknown>) => !('cells' in p))).toBe(true);
+    const patternsEndpoint = await request(app).get('/api/beads/patterns');
+    expect(patternsEndpoint.status).toBe(200);
+    expect(patternsEndpoint.body.patterns).toHaveLength(70);
+    expect(patternsEndpoint.body.patterns.every((p: Record<string, unknown>) => !('cells' in p))).toBe(true);
+    expect(patternsEndpoint.body.tiers).toHaveLength(4);
     expect(state0.body.tiers).toEqual([
       expect.objectContaining({ tier: 1, unlockPoints: 0, unlocked: true, totalCount: 20, remainingPoints: 0 }),
       expect.objectContaining({ tier: 2, unlockPoints: 50, unlocked: false, totalCount: 20, remainingPoints: 50 }),
@@ -166,7 +171,7 @@ describe('Bead tier unlocking, rework/wish semantics, immutable sparkle customCo
       });
     expect(baseColorRes.status).toBe(400);
 
-    // 2. Reject invalid hex on sparkle bead
+    // 2. Reject invalid hex on sparkle bead (non-hex string and 5-digit hex)
     const badHexRes = await request(app)
       .post('/api/beads/place')
       .send({
@@ -174,6 +179,14 @@ describe('Bead tier unlocking, rework/wish semantics, immutable sparkle customCo
         cells: [{ x: c0.x, y: c0.y, sparkle: true, customColor: 'pink' }],
       });
     expect(badHexRes.status).toBe(400);
+
+    const shortHexRes = await request(app)
+      .post('/api/beads/place')
+      .send({
+        patternId: 'cat-paw',
+        cells: [{ x: c0.x, y: c0.y, sparkle: true, customColor: '#12345' }],
+      });
+    expect(shortHexRes.status).toBe(400);
 
     // 3. Accept valid lowercase hex on sparkle bead and normalize to uppercase
     const okRes = await request(app)

@@ -82,10 +82,18 @@ function ZoomableCanvasBoard({
     active: boolean;
     startDist: number;
     startScale: number;
+    startMidX: number;
+    startMidY: number;
+    startPanX: number;
+    startPanY: number;
   }>({
     active: false,
     startDist: 0,
     startScale: 1,
+    startMidX: 0,
+    startMidY: 0,
+    startPanX: 0,
+    startPanY: 0,
   });
 
   const drawBoard = useCallback(() => {
@@ -197,18 +205,16 @@ function ZoomableCanvasBoard({
   }, [drawBoard]);
 
   const adjustScale = (delta: number) => {
-    setScale((prev) => {
-      const next = clamp(Math.round((prev + delta) * 100) / 100, MIN_CANVAS_SCALE, MAX_CANVAS_SCALE);
-      if (next <= 1) {
-        setPan({ x: 0, y: 0 });
-      } else {
-        setPan((p) => ({
-          x: clampPan(p.x, next, 520),
-          y: clampPan(p.y, next, 520),
-        }));
-      }
-      return next;
-    });
+    const next = clamp(Math.round((scale + delta) * 100) / 100, MIN_CANVAS_SCALE, MAX_CANVAS_SCALE);
+    setScale(next);
+    if (next <= 1) {
+      setPan({ x: 0, y: 0 });
+    } else {
+      setPan((p) => ({
+        x: clampPan(p.x, next, 520),
+        y: clampPan(p.y, next, 520),
+      }));
+    }
   };
 
   const resetZoom = () => {
@@ -250,10 +256,21 @@ function ZoomableCanvasBoard({
     if (e.touches.length === 2) {
       const dx = e.touches[0].clientX - e.touches[1].clientX;
       const dy = e.touches[0].clientY - e.touches[1].clientY;
+      const rect = canvasRef.current?.getBoundingClientRect();
+      const midClientX = (e.touches[0].clientX + e.touches[1].clientX) / 2;
+      const midClientY = (e.touches[0].clientY + e.touches[1].clientY) / 2;
+      const startMidX =
+        rect && rect.width > 0 ? ((midClientX - rect.left) / rect.width) * 520 - 260 : 0;
+      const startMidY =
+        rect && rect.height > 0 ? ((midClientY - rect.top) / rect.height) * 520 - 260 : 0;
       pinchRef.current = {
         active: true,
         startDist: Math.max(1, Math.hypot(dx, dy)),
         startScale: scale,
+        startMidX,
+        startMidY,
+        startPanX: pan.x,
+        startPanY: pan.y,
       };
       pointerStateRef.current.active = false;
       pointerStateRef.current.moved = true;
@@ -274,10 +291,12 @@ function ZoomableCanvasBoard({
       if (nextScale <= 1) {
         setPan({ x: 0, y: 0 });
       } else {
-        setPan((p) => ({
-          x: clampPan(p.x, nextScale, 520),
-          y: clampPan(p.y, nextScale, 520),
-        }));
+        const ratio = nextScale / pinchRef.current.startScale;
+        const { startMidX, startMidY, startPanX, startPanY } = pinchRef.current;
+        setPan({
+          x: clampPan(startMidX - (startMidX - startPanX) * ratio, nextScale, 520),
+          y: clampPan(startMidY - (startMidY - startPanY) * ratio, nextScale, 520),
+        });
       }
     }
   };
@@ -290,6 +309,12 @@ function ZoomableCanvasBoard({
 
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (pinchRef.current.active) return;
+    if (e.button !== undefined && e.button !== 0) return;
+    try {
+      e.currentTarget.setPointerCapture?.(e.pointerId);
+    } catch {
+      // ignore synthetic events without active pointerId
+    }
     pointerStateRef.current = {
       active: true,
       pointerId: e.pointerId,
@@ -320,6 +345,13 @@ function ZoomableCanvasBoard({
   };
 
   const handlePointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    try {
+      if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
+        e.currentTarget.releasePointerCapture?.(e.pointerId);
+      }
+    } catch {
+      // ignore synthetic events
+    }
     const st = pointerStateRef.current;
     if (!st.active || st.pointerId !== e.pointerId) return;
     const wasMoved = st.moved || pinchRef.current.active;
@@ -391,20 +423,15 @@ function ZoomableCanvasBoard({
   );
 }
 
-export function PixelBoard(props: PixelBoardProps) {
-  if (isLargePattern(props.pattern)) {
-    return <ZoomableCanvasBoard {...props} />;
-  }
-
-  const {
-    pattern,
-    placedCells,
-    selectedBeadType,
-    availableBase,
-    availableRare,
-    disabled = false,
-    onPlaceCell,
-  } = props;
+function SmallDomBoard({
+  pattern,
+  placedCells,
+  selectedBeadType,
+  availableBase,
+  availableRare,
+  disabled = false,
+  onPlaceCell,
+}: PixelBoardProps) {
 
   const cellMap = useMemo(() => getPatternCellMap(pattern), [pattern]);
 
@@ -528,6 +555,13 @@ export function PixelBoard(props: PixelBoardProps) {
   );
 }
 
+export function PixelBoard(props: PixelBoardProps) {
+  if (isLargePattern(props.pattern)) {
+    return <ZoomableCanvasBoard {...props} />;
+  }
+  return <SmallDomBoard {...props} />;
+}
+
 export interface PatternMiniPreviewProps {
   pattern: PerlerPatternDTO;
   placedCells?: PlacedCellDTO[];
@@ -597,12 +631,12 @@ function CanvasMiniPreview({
   return <canvas ref={canvasRef} className={className} aria-hidden="true" />;
 }
 
-export function PatternMiniPreview(props: PatternMiniPreviewProps) {
-  if (isLargePattern(props.pattern)) {
-    return <CanvasMiniPreview {...props} />;
-  }
-
-  const { pattern, placedCells = [], mode, className = '' } = props;
+function SvgMiniPreview({
+  pattern,
+  placedCells = [],
+  mode,
+  className = '',
+}: PatternMiniPreviewProps) {
   const cells = useMemo(() => expandPatternCells(pattern), [pattern]);
   const placedMap = useMemo(() => {
     const map = new Map<string, PlacedCellDTO>();
@@ -686,4 +720,11 @@ export function PatternMiniPreview(props: PatternMiniPreviewProps) {
       })}
     </svg>
   );
+}
+
+export function PatternMiniPreview(props: PatternMiniPreviewProps) {
+  if (isLargePattern(props.pattern)) {
+    return <CanvasMiniPreview {...props} />;
+  }
+  return <SvgMiniPreview {...props} />;
 }

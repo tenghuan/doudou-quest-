@@ -607,6 +607,143 @@ describe('Perler-bead canvas and child wishlist UI', () => {
     await waitFor(() => {
       expect(placeSpy).toHaveBeenCalledWith([{ x: 0, y: 0, sparkle: false }], bigPattern.id);
     });
+
+    // Zoom to 200% (two clicks on +) and tap center (150, 150) -> maps to center cell (15, 15)
+    fireEvent.click(screen.getByRole('button', { name: '放大画板' }));
+    fireEvent.click(screen.getByRole('button', { name: '放大画板' }));
+    expect(screen.getByRole('button', { name: '重置画板缩放' })).toHaveTextContent('200%');
+    fireEvent(canvas, new MouseEvent('pointerdown', { bubbles: true, clientX: 150, clientY: 150 }));
+    fireEvent(canvas, new MouseEvent('pointerup', { bubbles: true, clientX: 150, clientY: 150 }));
+    await waitFor(() => {
+      expect(placeSpy).toHaveBeenLastCalledWith([{ x: 15, y: 15, sparkle: false }], bigPattern.id);
+    });
+
+    // Right-click (button: 2) must not place a bead
+    const callsBeforeRightClick = placeSpy.mock.calls.length;
+    fireEvent(canvas, new MouseEvent('pointerdown', { bubbles: true, button: 2, clientX: 150, clientY: 150 }));
+    fireEvent(canvas, new MouseEvent('pointerup', { bubbles: true, button: 2, clientX: 150, clientY: 150 }));
+    expect(placeSpy).toHaveBeenCalledTimes(callsBeforeRightClick);
+  });
+
+  it('switches cleanly between small DOM pattern and large 30x30 Canvas pattern without React Hooks errors and renders customColor in GalleryView', async () => {
+    const smallPattern: PerlerPatternDTO = {
+      ...PATTERN_HEART,
+      tier: 1,
+      tierLabel: 'Lv.1 萌趣入门',
+      unlockPoints: 0,
+      unlocked: true,
+    };
+    const bigPattern: PerlerPatternDTO = {
+      id: 't3-switch-big',
+      title: '切换大图',
+      tier: 3,
+      tierLabel: 'Lv.3 创意达人',
+      unlockPoints: 100,
+      unlocked: true,
+      width: 30,
+      height: 30,
+      palette: { P: { hex: '#F4B6C2', label: '樱粉' } },
+      rows: Array.from({ length: 30 }, () => 'P'.repeat(30)),
+      totalCells: 900,
+    };
+    const completedWithCustomColor: CanvasProgressDTO = {
+      patternId: PATTERN_LEAF.id,
+      placedCells: [
+        { x: 1, y: 0, sparkle: true, customColor: '#FF85B3' },
+        { x: 0, y: 1, sparkle: false },
+        { x: 1, y: 1, sparkle: true },
+      ],
+      completedAt: '2026-12-31T19:30:00+08:00',
+      isActive: false,
+      updatedAt: '2026-12-31T19:30:00+08:00',
+    };
+    const leafWithTier: PerlerPatternDTO = {
+      ...PATTERN_LEAF,
+      tier: 1,
+      tierLabel: 'Lv.1 萌趣入门',
+      unlockPoints: 0,
+      unlocked: true,
+    };
+    const stateSmall = makeCanvasState({
+      patterns: [smallPattern, bigPattern, leafWithTier],
+      tiers: [
+        { tier: 1, label: 'Lv.1 萌趣入门', unlockPoints: 0, unlocked: true, totalCount: 2, completedCount: 1, remainingPoints: 0 },
+        { tier: 3, label: 'Lv.3 创意达人', unlockPoints: 100, unlocked: true, totalCount: 1, completedCount: 0, remainingPoints: 0 },
+      ],
+      activePatternId: smallPattern.id,
+      activeProgress: {
+        patternId: smallPattern.id,
+        placedCells: [],
+        completedAt: null,
+        isActive: true,
+        updatedAt: '2026-12-31T10:00:00+08:00',
+      },
+      progressList: [
+        {
+          patternId: smallPattern.id,
+          placedCells: [],
+          completedAt: null,
+          isActive: true,
+          updatedAt: '2026-12-31T10:00:00+08:00',
+        },
+        completedWithCustomColor,
+      ],
+      gallery: [completedWithCustomColor],
+    });
+    const stateBig: CanvasStateResponse = {
+      ...stateSmall,
+      activePatternId: bigPattern.id,
+      activeProgress: {
+        patternId: bigPattern.id,
+        placedCells: [{ x: 0, y: 0, sparkle: true, customColor: '#FF85B3' }],
+        completedAt: null,
+        isActive: true,
+        updatedAt: '2026-12-31T10:05:00+08:00',
+      },
+    };
+    vi.spyOn(api, 'getBeadState').mockResolvedValue(stateSmall);
+    const selectSpy = vi
+      .spyOn(api, 'selectPattern')
+      .mockResolvedValueOnce(stateBig)
+      .mockResolvedValueOnce(stateSmall);
+    const placeSpy = vi.spyOn(api, 'placeBeads');
+
+    renderBeadsRoute();
+    await screen.findByRole('heading', { name: '小爱心', level: 2 });
+    expect(screen.getByTestId('peg-0-0')).toBeInTheDocument();
+
+    // Switch to Lv.3 tab and select 30x30 big pattern -> must NOT crash with Rules of Hooks error
+    fireEvent.click(screen.getByRole('button', { name: /Lv\.3/ }));
+    fireEvent.click(screen.getByRole('button', { name: /选择图纸 切换大图/ }));
+    const canvas = await screen.findByTestId('pixel-board-canvas');
+    expect(selectSpy).toHaveBeenCalledWith(bigPattern.id);
+
+    // Tapping already-placed cell (0, 0) on big canvas is a no-op
+    vi.spyOn(canvas, 'getBoundingClientRect').mockReturnValue({
+      left: 0,
+      top: 0,
+      width: 300,
+      height: 300,
+      right: 300,
+      bottom: 300,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    });
+    fireEvent(canvas, new MouseEvent('pointerdown', { bubbles: true, clientX: 10, clientY: 10 }));
+    fireEvent(canvas, new MouseEvent('pointerup', { bubbles: true, clientX: 10, clientY: 10 }));
+    expect(placeSpy).not.toHaveBeenCalled();
+
+    // Switch back to Lv.1 small pattern -> must NOT crash either
+    fireEvent.click(screen.getByRole('button', { name: /Lv\.1/ }));
+    fireEvent.click(screen.getByRole('button', { name: /选择图纸 小爱心/ }));
+    expect(await screen.findByTestId('peg-0-0')).toBeInTheDocument();
+
+    // GalleryView renders tier badge and custom sparkle color #FF85B3
+    fireEvent.click(screen.getByRole('tab', { name: /我的作品墙/ }));
+    expect(await screen.findByText('Lv.1 萌趣入门 · 2×2')).toBeInTheDocument();
+    const galleryEl = screen.getByRole('region', { name: '我的作品墙' });
+    expect(galleryEl.querySelector('circle[fill="#FF85B3"]')).toBeTruthy();
   });
 
   it('lets child create a new wish with title/note and shows it in 待审核 list, while displaying returned parentNote gently', async () => {
