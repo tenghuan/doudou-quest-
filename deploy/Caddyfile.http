@@ -1,0 +1,15 @@
+{
+    auto_https off
+}
+
+:8080 {
+    encode gzip zstd
+
+    request_body {
+        max_size 60MB
+    }
+
+    reverse_proxy app:3000 {
+        flush_interval -1
+    }
+}

@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- 2x2 pastel Perler bead emblem -->
+    <path
+        android:fillColor="#ABA0CB"
+        android:pathData="M42,30 A12,12 0 1,1 41.99,30 Z" />
+    <path
+        android:fillColor="#FBF7F2"
+        android:pathData="M42,37 A5,5 0 1,1 41.99,37 Z" />
+    <path
+        android:fillColor="#E2AAB6"
+        android:pathData="M66,30 A12,12 0 1,1 65.99,30 Z" />
+    <path
+        android:fillColor="#FBF7F2"
+        android:pathData="M66,37 A5,5 0 1,1 65.99,37 Z" />
+    <path
+        android:fillColor="#8FBCA9"
+        android:pathData="M42,54 A12,12 0 1,1 41.99,54 Z" />
+    <path
+        android:fillColor="#FBF7F2"
+        android:pathData="M42,61 A5,5 0 1,1 41.99,61 Z" />
+    <path
+        android:fillColor="#D9B16E"
+        android:pathData="M66,54 A12,12 0 1,1 65.99,54 Z" />
+    <path
+        android:fillColor="#FBF7F2"
+        android:pathData="M66,61 A5,5 0 1,1 65.99,61 Z" />
+</vector>

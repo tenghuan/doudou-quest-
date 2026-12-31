@@ -1,0 +1,14 @@
+{
+  "name": "doudou-quest",
+  "version": "0.1.0",
+  "private": true,
+  "workspaces": [
+    "shared",
+    "server",
+    "web"
+  ],
+  "scripts": {
+    "build": "npm --workspace=shared run build && npm --workspace=server run build && npm --workspace=web run build",
+    "test": "npm --workspace=server test && npm --workspace=web test"
+  }
+}
