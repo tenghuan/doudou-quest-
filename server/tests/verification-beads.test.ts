@@ -425,22 +425,24 @@ describe('Unified bead wallet, Perler canvas, and idempotent verification/rework
     expect(shotRes.body.task.precreditedWishPoints).toBeGreaterThanOrEqual(4);
   });
 
-  it('provides 8 curated macaron patterns and moves completed artwork into gallery so next pattern can start', async () => {
-    expect(CURATED_PATTERNS.map((p) => p.id)).toEqual([
-      'cat-paw',
-      'strawberry-cake',
-      'shiba-inu',
-      'rainbow-cloud',
-      'bunny',
-      'matcha-pudding',
-      'sakura',
-      'star-whale',
-    ]);
+  it('provides curated macaron patterns and moves completed artwork into gallery so next pattern can start', async () => {
+    expect(CURATED_PATTERNS.map((p) => p.id)).toEqual(
+      expect.arrayContaining([
+        'cat-paw',
+        'strawberry-cake',
+        'shiba-inu',
+        'rainbow-cloud',
+        'bunny',
+        'matcha-pudding',
+        'sakura',
+        'star-whale',
+      ]),
+    );
     for (const pattern of CURATED_PATTERNS) {
       expect(pattern.width).toBeGreaterThanOrEqual(10);
-      expect(pattern.width).toBeLessThanOrEqual(14);
+      expect(pattern.width).toBeLessThanOrEqual(50);
       expect(pattern.height).toBeGreaterThanOrEqual(10);
-      expect(pattern.height).toBeLessThanOrEqual(14);
+      expect(pattern.height).toBeLessThanOrEqual(50);
       expect(pattern.rows.length).toBe(pattern.height);
       expect(pattern.rows.every((row) => row.length === pattern.width)).toBe(true);
       expect(pattern.totalCells).toBe(pattern.cells.length);

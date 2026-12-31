@@ -1,12 +1,37 @@
 import type Database from 'better-sqlite3';
-import type { BeadWalletDTO, CanvasProgressDTO, PlacedCellDTO } from '@doudou/shared';
+import type {
+  BeadWalletDTO,
+  CanvasProgressDTO,
+  PatternTierSummaryDTO,
+  PerlerPatternSummaryDTO,
+  PlacedCellDTO,
+} from '@doudou/shared';
 import { BeadError, type BeadWallet } from './beadWallet';
 import {
   CURATED_PATTERNS,
+  PATTERN_TIERS,
   getPatternById,
   getPatternCellMap,
+  toPatternSummary,
   type PerlerPatternDef,
 } from './patterns';
+
+const HEX_COLOR_RE = /^#[0-9A-Fa-f]{6}$/;
+
+function getEffectiveEarnedPoints(wallet: BeadWalletDTO): number {
+  return Math.max(0, wallet.totalWishPointsEarned - wallet.rolledBackWishPoints);
+}
+
+function isPatternUnlocked(
+  pattern: PerlerPatternDef,
+  effectivePoints: number,
+  existingProgressIds: Set<string>,
+): boolean {
+  if (existingProgressIds.has(pattern.id)) {
+    return true;
+  }
+  return effectivePoints >= pattern.unlockPoints;
+}
 
 interface CanvasProgressRow {
   pattern_id: string;
@@ -20,11 +45,13 @@ export interface PlaceCellInput {
   x: number;
   y: number;
   sparkle?: boolean;
+  customColor?: string;
 }
 
 export interface CanvasStateResult {
   wallet: BeadWalletDTO;
-  patterns: PerlerPatternDef[];
+  patterns: PerlerPatternSummaryDTO[];
+  tiers: PatternTierSummaryDTO[];
   activePatternId: string | null;
   activeProgress: CanvasProgressDTO | null;
   progressList: CanvasProgressDTO[];
@@ -76,7 +103,7 @@ function validateCellInputs(rawCells: unknown): PlacedCellDTO[] {
     if (!item || typeof item !== 'object') {
       throw new BeadError(400, '拼豆坐标格式无效');
     }
-    const { x, y, sparkle } = item as Record<string, unknown>;
+    const { x, y, sparkle, customColor } = item as Record<string, unknown>;
     if (
       typeof x !== 'number' ||
       !Number.isInteger(x) ||
@@ -88,12 +115,27 @@ function validateCellInputs(rawCells: unknown): PlacedCellDTO[] {
     if (sparkle !== undefined && typeof sparkle !== 'boolean') {
       throw new BeadError(400, 'sparkle 必须是布尔值');
     }
+    const isSparkle = Boolean(sparkle);
+    let normalizedColor: string | undefined;
+    if (customColor !== undefined && customColor !== null) {
+      if (typeof customColor !== 'string' || !HEX_COLOR_RE.test(customColor.trim())) {
+        throw new BeadError(400, '自定义颜色格式无效，应为 #RRGGBB');
+      }
+      if (!isSparkle) {
+        throw new BeadError(400, '只有闪光豆才能自定义颜色哦');
+      }
+      normalizedColor = customColor.trim().toUpperCase();
+    }
     const key = `${x},${y}`;
     if (seen.has(key)) {
       throw new BeadError(400, `同一批次包含重复坐标 (${x}, ${y})`);
     }
     seen.add(key);
-    validated.push({ x, y, sparkle: Boolean(sparkle) });
+    if (normalizedColor) {
+      validated.push({ x, y, sparkle: true, customColor: normalizedColor });
+    } else {
+      validated.push({ x, y, sparkle: isSparkle });
+    }
   }
   return validated;
 }
@@ -134,14 +176,38 @@ export function createBeadCanvasService(
   }
 
   function buildCanvasState(): CanvasStateResult {
+    const wallet = beadWallet.getWallet();
+    const effectivePoints = getEffectiveEarnedPoints(wallet);
     const rows = selectAllProgressStmt.all() as CanvasProgressRow[];
     const progressList = rows.map(mapProgressRow);
     const activeProgress = progressList.find((row) => row.isActive) ?? null;
     const gallery = progressList.filter((row) => row.completedAt !== null);
+    const existingProgressIds = new Set(progressList.map((row) => row.patternId));
+    const completedIds = new Set(gallery.map((row) => row.patternId));
+
+    const patterns = CURATED_PATTERNS.map((pattern) =>
+      toPatternSummary(pattern, isPatternUnlocked(pattern, effectivePoints, existingProgressIds)),
+    );
+
+    const tiers: PatternTierSummaryDTO[] = PATTERN_TIERS.map((meta) => {
+      const tierPatterns = CURATED_PATTERNS.filter((p) => p.tier === meta.tier);
+      const completedCount = tierPatterns.filter((p) => completedIds.has(p.id)).length;
+      const unlocked = effectivePoints >= meta.unlockPoints;
+      return {
+        tier: meta.tier,
+        label: meta.label,
+        unlockPoints: meta.unlockPoints,
+        unlocked,
+        totalCount: tierPatterns.length,
+        completedCount,
+        remainingPoints: Math.max(0, meta.unlockPoints - effectivePoints),
+      };
+    });
 
     return {
-      wallet: beadWallet.getWallet(),
-      patterns: CURATED_PATTERNS,
+      wallet,
+      patterns,
+      tiers,
       activePatternId: activeProgress?.patternId ?? null,
       activeProgress,
       progressList,
@@ -169,6 +235,16 @@ export function createBeadCanvasService(
       throw new BeadError(409, '该图案已完成并收入作品墙啦');
     }
 
+    const wallet = beadWallet.getWallet();
+    const effectivePoints = getEffectiveEarnedPoints(wallet);
+    const existingIds = existing ? new Set([patternId]) : new Set<string>();
+    if (!isPatternUnlocked(pattern, effectivePoints, existingIds)) {
+      throw new BeadError(
+        403,
+        `累计获得 ${pattern.unlockPoints} 积分即可解锁「${pattern.tierLabel}」图纸哦`,
+      );
+    }
+
     const timestamp = now().toISOString();
     deactivateAllStmt.run();
     if (existing) {
@@ -190,11 +266,20 @@ export function createBeadCanvasService(
     (cells: PlacedCellDTO[], explicitPatternId?: string): PlaceBeadsResult => {
       let targetRow: CanvasProgressRow | undefined;
       if (explicitPatternId !== undefined) {
-        if (!getPatternById(explicitPatternId)) {
+        const explicitPattern = getPatternById(explicitPatternId);
+        if (!explicitPattern) {
           throw new BeadError(404, '未找到指定的拼豆图纸');
         }
         targetRow = selectProgressByIdStmt.get(explicitPatternId) as CanvasProgressRow | undefined;
         if (!targetRow) {
+          const walletCheck = beadWallet.getWallet();
+          const effectivePoints = getEffectiveEarnedPoints(walletCheck);
+          if (!isPatternUnlocked(explicitPattern, effectivePoints, new Set())) {
+            throw new BeadError(
+              403,
+              `累计获得 ${explicitPattern.unlockPoints} 积分即可解锁「${explicitPattern.tierLabel}」图纸哦`,
+            );
+          }
           const timestamp = now().toISOString();
           deactivateAllStmt.run();
           insertProgressStmt.run(explicitPatternId, timestamp);

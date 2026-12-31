@@ -1,7 +1,6 @@
 import { Router, type Response } from 'express';
 import type { BeadCanvasService } from './beadCanvasService';
 import { BeadError, type BeadWallet } from './beadWallet';
-import { CURATED_PATTERNS } from './patterns';
 
 function handleBeadError(res: Response, err: unknown): void {
   if (err instanceof BeadError) {
@@ -35,7 +34,12 @@ export function createBeadRouter(
   });
 
   router.get('/patterns', (_req, res) => {
-    res.status(200).json({ patterns: CURATED_PATTERNS });
+    try {
+      const state = beadCanvasService.getCanvasState();
+      res.status(200).json({ patterns: state.patterns, tiers: state.tiers });
+    } catch (err) {
+      handleBeadError(res, err);
+    }
   });
 
   router.post('/select-pattern', (req, res) => {
