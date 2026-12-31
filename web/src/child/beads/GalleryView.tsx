@@ -97,6 +97,11 @@ export function GalleryView({ gallery, patterns, onGoToCanvas }: GalleryViewProp
               </div>
 
               <div className="flex flex-wrap items-center gap-2 text-xs">
+                {pattern.tierLabel ? (
+                  <span className="rounded-full bg-lavender/45 px-2.5 py-0.5 font-medium text-ink">
+                    {pattern.tierLabel} · {pattern.width}×{pattern.height}
+                  </span>
+                ) : null}
                 <span className="rounded-full bg-cream-deep px-2.5 py-0.5 font-medium tabular-nums text-ink-muted">
                   共 {item.placedCells.length} 颗豆
                 </span>

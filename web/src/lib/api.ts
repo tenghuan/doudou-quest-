@@ -5,6 +5,9 @@ import type {
   FocusMode,
   FocusSessionDTO,
   LiveStatusDTO,
+  PatternPaletteEntryDTO,
+  PatternTier,
+  PatternTierSummaryDTO,
   PlacedCellDTO,
   TaskAttachmentDTO,
   TaskConflictDTO,
@@ -68,10 +71,7 @@ export interface NudgeTaskResponse {
   message: string;
 }
 
-export interface PatternPaletteEntryDTO {
-  hex: string;
-  label: string;
-}
+export type { PatternPaletteEntryDTO };
 
 export interface PatternCellDTO {
   x: number;
@@ -84,17 +84,22 @@ export interface PatternCellDTO {
 export interface PerlerPatternDTO {
   id: string;
   title: string;
+  tier?: PatternTier;
+  tierLabel?: string;
+  unlockPoints?: number;
+  unlocked?: boolean;
   width: number;
   height: number;
   palette: Record<string, PatternPaletteEntryDTO>;
   rows: string[];
   totalCells: number;
-  cells: PatternCellDTO[];
+  cells?: PatternCellDTO[];
 }
 
 export interface CanvasStateResponse {
   wallet: BeadWalletDTO;
   patterns: PerlerPatternDTO[];
+  tiers?: PatternTierSummaryDTO[];
   activePatternId: string | null;
   activeProgress: CanvasProgressDTO | null;
   progressList: CanvasProgressDTO[];
@@ -350,7 +355,10 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ patternId }),
     }),
-  placeBeads: (cells: Array<{ x: number; y: number; sparkle?: boolean }>, patternId?: string) =>
+  placeBeads: (
+    cells: Array<{ x: number; y: number; sparkle?: boolean; customColor?: string }>,
+    patternId?: string,
+  ) =>
     requestJson<PlaceBeadsResponse>('/api/beads/place', {
       method: 'POST',
       body: JSON.stringify({ cells, patternId }),

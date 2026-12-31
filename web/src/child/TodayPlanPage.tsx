@@ -79,17 +79,17 @@ export function TodayPlanPage() {
       setError(null);
     }
     try {
-      const [todayRes, wishesRes, beadRes] = await Promise.all([
+      const [todayRes, wishesRes, walletRes] = await Promise.all([
         api.getTodayTasks(),
         api.getWishes(),
-        api.getBeadState(),
+        api.getBeadWallet(),
       ]);
       setTodayDate(todayRes.date);
       setTasks(todayRes.tasks);
       setReworkTasks(todayRes.reworkTasks);
       setPinnedWish(wishesRes.pinnedWish);
       setWishPoints(wishesRes.wishPoints);
-      setWallet(beadRes.wallet);
+      setWallet(walletRes);
       setNowMs(Date.now());
     } catch (err) {
       setError(err instanceof Error ? err.message : '加载今日计划失败，请稍后重试。');

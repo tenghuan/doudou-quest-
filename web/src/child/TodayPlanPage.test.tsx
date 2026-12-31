@@ -199,7 +199,7 @@ describe('Child TodayPlanPage', () => {
       wishPoints: 25,
     } satisfies ListWishesResponse);
 
-    vi.spyOn(api, 'getBeadState').mockResolvedValue(makeCanvasState({ wishPointsBalance: 25 }));
+    vi.spyOn(api, 'getBeadWallet').mockResolvedValue(makeCanvasState({ wishPointsBalance: 25 }).wallet);
 
     renderChildApp();
 
@@ -266,7 +266,7 @@ describe('Child TodayPlanPage', () => {
       pinnedWish: makeWish({ costPoints: 20 }),
       wishPoints: 25,
     });
-    vi.spyOn(api, 'getBeadState').mockResolvedValue(makeCanvasState());
+    vi.spyOn(api, 'getBeadWallet').mockResolvedValue(makeCanvasState().wallet);
 
     const activateBufferSpy = vi.spyOn(api, 'activateBuffer').mockResolvedValue({
       ...taskOverdue,
@@ -346,7 +346,7 @@ describe('Child TodayPlanPage', () => {
       pinnedWish: null,
       wishPoints: 10,
     });
-    vi.spyOn(api, 'getBeadState').mockResolvedValue(makeCanvasState());
+    vi.spyOn(api, 'getBeadWallet').mockResolvedValue(makeCanvasState().wallet);
 
     const rescheduleSpy = vi.spyOn(api, 'rescheduleChildTask').mockResolvedValue({
       ...task,
@@ -402,7 +402,7 @@ describe('Child TodayPlanPage', () => {
       pinnedWish: null,
       wishPoints: 10,
     });
-    vi.spyOn(api, 'getBeadState').mockResolvedValue(makeCanvasState());
+    vi.spyOn(api, 'getBeadWallet').mockResolvedValue(makeCanvasState().wallet);
 
     renderChildApp();
     await screen.findByText('英语听力 15 分钟');
@@ -465,7 +465,7 @@ describe('Child TodayPlanPage', () => {
       pinnedWish: null,
       wishPoints: 10,
     });
-    vi.spyOn(api, 'getBeadState').mockResolvedValue(makeCanvasState());
+    vi.spyOn(api, 'getBeadWallet').mockResolvedValue(makeCanvasState().wallet);
 
     const rescheduleSpy = vi.spyOn(api, 'rescheduleChildTask').mockResolvedValue({
       ...taskChildResched,
@@ -577,7 +577,7 @@ describe('Child TodayPlanPage', () => {
       pinnedWish: null,
       wishPoints: 10,
     });
-    vi.spyOn(api, 'getBeadState').mockResolvedValue(makeCanvasState());
+    vi.spyOn(api, 'getBeadWallet').mockResolvedValue(makeCanvasState().wallet);
 
     const rescheduleSpy = vi
       .spyOn(api, 'rescheduleChildTask')
@@ -644,7 +644,7 @@ describe('Child TodayPlanPage', () => {
       pinnedWish: null,
       wishPoints: 10,
     });
-    vi.spyOn(api, 'getBeadState').mockResolvedValue(makeCanvasState());
+    vi.spyOn(api, 'getBeadWallet').mockResolvedValue(makeCanvasState().wallet);
 
     const replySpy = vi
       .spyOn(api, 'addChildTaskComment')
@@ -792,7 +792,7 @@ describe('Child TodayPlanPage', () => {
       pinnedWish: null,
       wishPoints: 10,
     });
-    vi.spyOn(api, 'getBeadState').mockResolvedValue(makeCanvasState());
+    vi.spyOn(api, 'getBeadWallet').mockResolvedValue(makeCanvasState().wallet);
 
     renderChildApp();
     const card = await screen.findByTestId('task-card-t-att');

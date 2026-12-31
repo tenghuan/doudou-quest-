@@ -401,6 +401,214 @@ describe('Perler-bead canvas and child wishlist UI', () => {
     });
   });
 
+  it('supports sparkle custom color picker (locked on place), clears customColor on base bead, and shows 4-tier tabs with locked progress', async () => {
+    const lv2Locked: PerlerPatternDTO = {
+      ...PATTERN_STAR,
+      id: 'lv2-locked',
+      title: '奶油小熊',
+      tier: 2,
+      tierLabel: 'Lv.2 手作进阶',
+      unlockPoints: 50,
+      unlocked: false,
+    };
+    const state = makeCanvasState({
+      patterns: [
+        { ...PATTERN_HEART, tier: 1, tierLabel: 'Lv.1 萌趣入门', unlockPoints: 0, unlocked: true },
+        lv2Locked,
+      ],
+      tiers: [
+        { tier: 1, label: 'Lv.1 萌趣入门', unlockPoints: 0, unlocked: true, totalCount: 20, completedCount: 0, remainingPoints: 0 },
+        { tier: 2, label: 'Lv.2 手作进阶', unlockPoints: 50, unlocked: false, totalCount: 20, completedCount: 0, remainingPoints: 30 },
+        { tier: 3, label: 'Lv.3 创意达人', unlockPoints: 100, unlocked: false, totalCount: 20, completedCount: 0, remainingPoints: 80 },
+        { tier: 4, label: 'Lv.4 大师典藏', unlockPoints: 200, unlocked: false, totalCount: 10, completedCount: 0, remainingPoints: 180 },
+      ],
+    });
+    vi.spyOn(api, 'getBeadState').mockResolvedValue(state);
+    const selectSpy = vi.spyOn(api, 'selectPattern');
+    const placeSpy = vi
+      .spyOn(api, 'placeBeads')
+      .mockResolvedValueOnce({
+        patternId: PATTERN_HEART.id,
+        placedCells: [
+          { x: 0, y: 0, sparkle: true },
+          { x: 2, y: 0, sparkle: true, customColor: '#FF85B3' },
+        ],
+        completedAt: null,
+        completedNow: false,
+        state: {
+          ...state,
+          wallet: { ...state.wallet, availableRareBeads: 1 },
+          activeProgress: {
+            ...state.activeProgress!,
+            placedCells: [
+              { x: 0, y: 0, sparkle: true },
+              { x: 2, y: 0, sparkle: true, customColor: '#FF85B3' },
+            ],
+          },
+        },
+      })
+      .mockResolvedValueOnce({
+        patternId: PATTERN_HEART.id,
+        placedCells: [
+          { x: 0, y: 0, sparkle: true },
+          { x: 2, y: 0, sparkle: true, customColor: '#FF85B3' },
+          { x: 0, y: 1, sparkle: false },
+        ],
+        completedAt: null,
+        completedNow: false,
+        state: {
+          ...state,
+          wallet: { ...state.wallet, availableBaseBeads: 7, availableRareBeads: 1 },
+          activeProgress: {
+            ...state.activeProgress!,
+            placedCells: [
+              { x: 0, y: 0, sparkle: true },
+              { x: 2, y: 0, sparkle: true, customColor: '#FF85B3' },
+              { x: 0, y: 1, sparkle: false },
+            ],
+          },
+        },
+      });
+
+    renderBeadsRoute();
+    await screen.findByRole('heading', { name: '小爱心', level: 2 });
+
+    // Switch to 闪光豆 -> color picker appears with lock hint
+    const pouchSection = screen.getByRole('region', { name: '拼豆豆袋' });
+    fireEvent.click(within(pouchSection).getByRole('button', { name: /闪光豆/ }));
+    expect(screen.getByText(/不能再改/)).toBeInTheDocument();
+
+    // Pick swatch #FF85B3 and place on (2, 0)
+    fireEvent.click(screen.getByRole('button', { name: /樱花粉/ }));
+    fireEvent.click(screen.getByTestId('peg-2-0'));
+    await waitFor(() => {
+      expect(placeSpy).toHaveBeenNthCalledWith(
+        1,
+        [{ x: 2, y: 0, sparkle: true, customColor: '#FF85B3' }],
+        PATTERN_HEART.id,
+      );
+    });
+    expect(await screen.findByTestId('peg-placed-2-0')).toHaveAttribute(
+      'data-custom-color',
+      '#FF85B3',
+    );
+
+    // Switch back to 普通豆 -> color bar hides & placement must NOT leak customColor
+    fireEvent.click(within(pouchSection).getByRole('button', { name: /普通豆/ }));
+    fireEvent.click(screen.getByTestId('peg-0-1'));
+    await waitFor(() => {
+      expect(placeSpy).toHaveBeenNthCalledWith(
+        2,
+        [{ x: 0, y: 1, sparkle: false }],
+        PATTERN_HEART.id,
+      );
+    });
+
+    // Switch to locked Lv.2 tab -> shows remaining points banner & tapping locked card does not call selectPattern
+    fireEvent.click(screen.getByRole('button', { name: /Lv\.2/ }));
+    expect(screen.getByText(/再赚 30 分/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /奶油小熊/ }));
+    expect(selectSpy).not.toHaveBeenCalled();
+  });
+
+  it('renders zoomable canvas board for 30x30 patterns with tap-to-place, drag-pan disambiguation, and 50-bead batch fill', async () => {
+    const rows30 = Array.from({ length: 30 }, () => 'P'.repeat(30));
+    const bigPattern: PerlerPatternDTO = {
+      id: 't3-big-test',
+      title: '测试大图',
+      tier: 3,
+      tierLabel: 'Lv.3 创意达人',
+      unlockPoints: 100,
+      unlocked: true,
+      width: 30,
+      height: 30,
+      palette: { P: { hex: '#F4B6C2', label: '樱粉' } },
+      rows: rows30,
+      totalCells: 900,
+    };
+    const bigState = makeCanvasState({
+      wallet: {
+        totalBaseBeadsEarned: 80,
+        totalRareBeadsEarned: 5,
+        placedBaseBeads: 0,
+        placedRareBeads: 0,
+        availableBaseBeads: 80,
+        availableRareBeads: 5,
+        totalWishPointsEarned: 120,
+        spentWishPoints: 0,
+        rolledBackWishPoints: 0,
+        wishPointsBalance: 120,
+      },
+      patterns: [bigPattern],
+      activePatternId: bigPattern.id,
+      activeProgress: {
+        patternId: bigPattern.id,
+        placedCells: [],
+        completedAt: null,
+        isActive: true,
+        updatedAt: '2026-12-31T10:00:00+08:00',
+      },
+      progressList: [
+        {
+          patternId: bigPattern.id,
+          placedCells: [],
+          completedAt: null,
+          isActive: true,
+          updatedAt: '2026-12-31T10:00:00+08:00',
+        },
+      ],
+      gallery: [],
+    });
+    vi.spyOn(api, 'getBeadState').mockResolvedValue(bigState);
+    const placeSpy = vi.spyOn(api, 'placeBeads').mockResolvedValue({
+      patternId: bigPattern.id,
+      placedCells: [{ x: 0, y: 0, sparkle: false }],
+      completedAt: null,
+      completedNow: false,
+      state: bigState,
+    });
+
+    renderBeadsRoute();
+    await screen.findByRole('heading', { name: '测试大图', level: 2 });
+
+    // Large board batch-fill cap is 50 (not 10)
+    expect(screen.getByRole('button', { name: '一键填 50 颗' })).toBeInTheDocument();
+
+    // Canvas board & zoom controls present
+    const canvas = screen.getByTestId('pixel-board-canvas') as HTMLCanvasElement;
+    expect(canvas).toBeInTheDocument();
+    vi.spyOn(canvas, 'getBoundingClientRect').mockReturnValue({
+      left: 0,
+      top: 0,
+      width: 300,
+      height: 300,
+      right: 300,
+      bottom: 300,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    });
+
+    // Zoom in button works
+    fireEvent.click(screen.getByRole('button', { name: '放大画板' }));
+    expect(screen.getByRole('button', { name: '重置画板缩放' })).toHaveTextContent('150%');
+    fireEvent.click(screen.getByRole('button', { name: '重置画板缩放' }));
+    expect(screen.getByRole('button', { name: '重置画板缩放' })).toHaveTextContent('100%');
+
+    // Drag (>8px) must NOT place a bead
+    fireEvent(canvas, new MouseEvent('pointerdown', { bubbles: true, clientX: 10, clientY: 10 }));
+    fireEvent(canvas, new MouseEvent('pointermove', { bubbles: true, clientX: 40, clientY: 10 }));
+    fireEvent(canvas, new MouseEvent('pointerup', { bubbles: true, clientX: 40, clientY: 10 }));
+    expect(placeSpy).not.toHaveBeenCalled();
+
+    // Clean tap at (10, 10) maps to grid (0, 0) on 300x300 canvas for 30x30 grid
+    fireEvent(canvas, new MouseEvent('pointerdown', { bubbles: true, clientX: 10, clientY: 10 }));
+    fireEvent(canvas, new MouseEvent('pointerup', { bubbles: true, clientX: 10, clientY: 10 }));
+    await waitFor(() => {
+      expect(placeSpy).toHaveBeenCalledWith([{ x: 0, y: 0, sparkle: false }], bigPattern.id);
+    });
+  });
+
   it('lets child create a new wish with title/note and shows it in 待审核 list, while displaying returned parentNote gently', async () => {
     const returnedWish = makeWish({
       id: 'wish-ret',

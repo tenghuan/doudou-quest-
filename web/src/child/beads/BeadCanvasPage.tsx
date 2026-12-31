@@ -4,21 +4,40 @@ import {
   Grid2x2,
   Image as ImageIcon,
   Loader2,
+  Lock,
+  Palette,
   RefreshCw,
   ShieldCheck,
   Sparkles,
   Wand2,
 } from 'lucide-react';
-import type { CanvasProgressDTO } from '@doudou/shared';
+import type { CanvasProgressDTO, PatternTier } from '@doudou/shared';
 import { api, type CanvasStateResponse, type PerlerPatternDTO } from '../../lib/api';
 import { useChildRealtime } from '../ChildLayout';
 import { GalleryView } from './GalleryView';
+import { expandPatternCells, isLargePattern } from './patternCells';
 import { PatternMiniPreview, PixelBoard } from './PixelBoard';
 
 type BeadTab = 'canvas' | 'gallery';
 type BeadType = 'base' | 'rare';
 
-const MAX_BATCH_FILL = 10;
+const SMALL_BOARD_MAX_BATCH = 10;
+const LARGE_BOARD_MAX_BATCH = 50;
+
+const SPARKLE_COLOR_PRESETS: ReadonlyArray<{ hex: string; label: string }> = [
+  { hex: '#FF85B3', label: '樱花粉' },
+  { hex: '#FF5C77', label: '草莓红' },
+  { hex: '#FFA96B', label: '蜜桃橘' },
+  { hex: '#FFD859', label: '星光黄' },
+  { hex: '#6DD5A6', label: '薄荷绿' },
+  { hex: '#6EC6FF', label: '天空蓝' },
+  { hex: '#B794F6', label: '薰衣草紫' },
+  { hex: '#5CE1E6', label: '幻彩青' },
+  { hex: '#FFF9F0', label: '奶油白' },
+  { hex: '#C68B59', label: '焦糖棕' },
+  { hex: '#4F7DF3', label: '宝石蓝' },
+  { hex: '#3A3438', label: '夜空黑' },
+];
 
 function resolveBeadType(preferred: BeadType, base: number, rare: number): BeadType {
   if (preferred === 'base' && base <= 0 && rare > 0) {
@@ -41,13 +60,17 @@ export function BeadCanvasPage() {
   const [state, setState] = useState<CanvasStateResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [lockNotice, setLockNotice] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<BeadTab>('canvas');
   const [selectedBeadType, setSelectedBeadType] = useState<BeadType>('base');
+  const [selectedSparkleColor, setSelectedSparkleColor] = useState<string | null>(null);
+  const [selectedTier, setSelectedTier] = useState<PatternTier>(1);
   const [placing, setPlacing] = useState(false);
   const [switchingPatternId, setSwitchingPatternId] = useState<string | null>(null);
   const [completedBanner, setCompletedBanner] = useState<CompletedBanner | null>(null);
 
   const placingRef = useRef(false);
+  const tierInitializedRef = useRef(false);
 
   const syncBeadType = useCallback((nextState: CanvasStateResponse) => {
     setSelectedBeadType((prev) =>
@@ -65,6 +88,13 @@ export function BeadCanvasPage() {
         const res = await api.getBeadState();
         setState(res);
         syncBeadType(res);
+        if (!tierInitializedRef.current) {
+          tierInitializedRef.current = true;
+          const active = res.patterns.find((p) => p.id === res.activePatternId);
+          if (active?.tier) {
+            setSelectedTier(active.tier);
+          }
+        }
       } catch (err) {
         setError(err instanceof Error ? err.message : '加载拼豆画板失败，请稍后重试。');
       } finally {
@@ -114,22 +144,47 @@ export function BeadCanvasPage() {
       return [];
     }
     const placedCoords = new Set(placedCells.map((c) => `${c.x},${c.y}`));
-    return activePattern.cells.filter((cell) => !placedCoords.has(`${cell.x},${cell.y}`));
+    return expandPatternCells(activePattern).filter(
+      (cell) => !placedCoords.has(`${cell.x},${cell.y}`),
+    );
   }, [activePattern, placedCells]);
 
   const availableBase = state?.wallet.availableBaseBeads ?? 0;
   const availableRare = state?.wallet.availableRareBeads ?? 0;
   const currentPoolAvailable = selectedBeadType === 'rare' ? availableRare : availableBase;
+  const maxBatchFill = activePattern && isLargePattern(activePattern)
+    ? LARGE_BOARD_MAX_BATCH
+    : SMALL_BOARD_MAX_BATCH;
   const batchCount = activePattern
-    ? Math.min(currentPoolAvailable, unfilledCells.length, MAX_BATCH_FILL)
+    ? Math.min(currentPoolAvailable, unfilledCells.length, maxBatchFill)
     : 0;
 
-  const unfinishedPatterns = useMemo(() => {
+  const unfinishedUnlockedPatterns = useMemo(() => {
     if (!state) {
       return [];
     }
-    return state.patterns.filter((p) => !progressByPatternId.get(p.id)?.completedAt);
+    return state.patterns.filter(
+      (p) => p.unlocked !== false && !progressByPatternId.get(p.id)?.completedAt,
+    );
   }, [state, progressByPatternId]);
+
+  const effectiveEarnedPoints = useMemo(() => {
+    if (!state) return 0;
+    return Math.max(0, state.wallet.totalWishPointsEarned - state.wallet.rolledBackWishPoints);
+  }, [state]);
+
+  const tierList = state?.tiers ?? [];
+  const hasTiers = tierList.length > 0;
+  const activeTierSummary = useMemo(
+    () => tierList.find((t) => t.tier === selectedTier) ?? null,
+    [tierList, selectedTier],
+  );
+
+  const visiblePatterns = useMemo(() => {
+    if (!state) return [];
+    if (!hasTiers) return state.patterns;
+    return state.patterns.filter((p) => (p.tier ?? 1) === selectedTier);
+  }, [state, hasTiers, selectedTier]);
 
   const submitPlacement = async (cellsToPlace: Array<{ x: number; y: number }>) => {
     if (!activePattern || cellsToPlace.length === 0 || placingRef.current) {
@@ -139,11 +194,14 @@ export function BeadCanvasPage() {
     setPlacing(true);
     setError(null);
     const sparkle = selectedBeadType === 'rare';
+    const customColor = sparkle && selectedSparkleColor ? selectedSparkleColor : undefined;
     const currentPattern = activePattern;
 
     try {
       const res = await api.placeBeads(
-        cellsToPlace.map((c) => ({ x: c.x, y: c.y, sparkle })),
+        cellsToPlace.map((c) =>
+          customColor ? { x: c.x, y: c.y, sparkle, customColor } : { x: c.x, y: c.y, sparkle },
+        ),
         currentPattern.id,
       );
       setState(res.state);
@@ -168,6 +226,14 @@ export function BeadCanvasPage() {
   };
 
   const handleSelectPattern = async (pattern: PerlerPatternDTO) => {
+    setLockNotice(null);
+    if (pattern.unlocked === false) {
+      const need = Math.max(0, (pattern.unlockPoints ?? 0) - effectiveEarnedPoints);
+      setLockNotice(
+        `「${pattern.title}」属于 ${pattern.tierLabel ?? '高阶'} 图纸，再赚 ${need} 分就能解锁啦，加油！`,
+      );
+      return;
+    }
     const existing = progressByPatternId.get(pattern.id);
     if (existing?.completedAt) {
       setActiveTab('gallery');
@@ -276,7 +342,10 @@ export function BeadCanvasPage() {
                   : 'border-line bg-cream/70 hover:bg-amber-soft/35'
               }`}
             >
-              <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-amber-soft-deep/70 bg-amber-soft shadow-[0_0_8px_rgba(217,177,110,0.45)]">
+              <span
+                className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-amber-soft-deep/70 shadow-[0_0_8px_rgba(217,177,110,0.45)]"
+                style={{ backgroundColor: selectedSparkleColor ?? '#F6E2B3' }}
+              >
                 <Sparkles className="h-4 w-4 text-ink" />
               </span>
               <span className="min-w-0">
@@ -298,6 +367,75 @@ export function BeadCanvasPage() {
             </span>
           </p>
         </div>
+
+        {/* Sparkle Bead Custom Color Bar */}
+        {selectedBeadType === 'rare' ? (
+          <div
+            aria-label="闪光豆配色选择"
+            className="space-y-2.5 rounded-2xl border border-amber-soft-deep/45 bg-amber-soft/20 p-3"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-ink">
+                <Palette className="h-3.5 w-3.5 text-amber-soft-deep" />
+                <span>闪光豆配色</span>
+              </span>
+              <span className="text-[11px] text-ink-muted">
+                放到画板上后颜色就会定型，不能再改啦～
+              </span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                aria-pressed={selectedSparkleColor === null}
+                onClick={() => setSelectedSparkleColor(null)}
+                className={`inline-flex min-h-[44px] items-center gap-1.5 rounded-full border px-3 text-xs font-medium transition ${
+                  selectedSparkleColor === null
+                    ? 'border-amber-soft-deep bg-paper font-semibold text-ink ring-2 ring-amber-soft-deep/40'
+                    : 'border-line bg-cream/70 text-ink-muted hover:bg-paper'
+                }`}
+              >
+                <span>跟随图纸原色</span>
+              </button>
+
+              {SPARKLE_COLOR_PRESETS.map((preset) => {
+                const isSelected = selectedSparkleColor === preset.hex;
+                return (
+                  <button
+                    key={preset.hex}
+                    type="button"
+                    aria-label={`配色 ${preset.label}`}
+                    aria-pressed={isSelected}
+                    title={preset.label}
+                    onClick={() => setSelectedSparkleColor(preset.hex)}
+                    className={`inline-flex h-11 w-11 items-center justify-center rounded-full border transition ${
+                      isSelected
+                        ? 'scale-105 border-ink ring-2 ring-amber-soft-deep'
+                        : 'border-line bg-paper hover:scale-105'
+                    }`}
+                  >
+                    <span
+                      aria-hidden="true"
+                      className="h-7 w-7 rounded-full border border-ink/15 shadow-inner"
+                      style={{ backgroundColor: preset.hex }}
+                    />
+                  </button>
+                );
+              })}
+
+              <label className="inline-flex min-h-[44px] cursor-pointer items-center gap-1.5 rounded-full border border-line bg-paper px-3 text-xs font-medium text-ink transition hover:bg-cream">
+                <span>自选色</span>
+                <input
+                  type="color"
+                  aria-label="自定义闪光豆颜色"
+                  value={selectedSparkleColor ?? '#FF85B3'}
+                  onChange={(e) => setSelectedSparkleColor(e.target.value.toUpperCase())}
+                  className="h-6 w-6 cursor-pointer rounded-full border-0 bg-transparent p-0"
+                />
+              </label>
+            </div>
+          </div>
+        ) : null}
       </section>
 
       {/* Canvas vs Gallery Tabs */}
@@ -367,10 +505,10 @@ export function BeadCanvasPage() {
                   >
                     去作品墙看看
                   </button>
-                  {unfinishedPatterns.length > 0 ? (
+                  {unfinishedUnlockedPatterns.length > 0 ? (
                     <button
                       type="button"
-                      onClick={() => void handleSelectPattern(unfinishedPatterns[0])}
+                      onClick={() => void handleSelectPattern(unfinishedUnlockedPatterns[0])}
                       className="inline-flex min-h-[44px] items-center justify-center rounded-full bg-mint px-4 text-sm font-semibold text-ink transition hover:bg-mint-deep/55"
                     >
                       拼下一张
@@ -386,6 +524,11 @@ export function BeadCanvasPage() {
                   <div className="space-y-1.5">
                     <div className="flex flex-wrap items-center gap-2">
                       <h2 className="text-xl font-semibold text-ink">{displayedPattern.title}</h2>
+                      {displayedPattern.tierLabel ? (
+                        <span className="rounded-full bg-lavender/45 px-2.5 py-0.5 text-xs font-medium text-ink">
+                          {displayedPattern.tierLabel} · {displayedPattern.width}×{displayedPattern.height}
+                        </span>
+                      ) : null}
                       <span className="rounded-full bg-cream-deep px-2.5 py-0.5 text-xs font-semibold tabular-nums text-ink">
                         {placedCount} / {totalCount}
                       </span>
@@ -468,47 +611,130 @@ export function BeadCanvasPage() {
             ) : (
               <section className="paper-card space-y-2 p-8 text-center">
                 <h2 className="text-lg font-semibold text-ink">
-                  {unfinishedPatterns.length > 0 ? '选一张喜欢的图纸开始吧' : '全部图纸都完成啦！'}
+                  {unfinishedUnlockedPatterns.length > 0 ? '选一张喜欢的图纸开始吧' : '已解锁的图纸都完成啦！'}
                 </h2>
                 <p className="text-sm text-ink-muted">
-                  {unfinishedPatterns.length > 0
+                  {unfinishedUnlockedPatterns.length > 0
                     ? '点下面任意一张未完成的图纸，就可以继续往底板上放豆豆啦。'
-                    : '太厉害了，8 张图纸都已经在你的作品墙闪闪发光啦！'}
+                    : '去完成更多任务赚取积分，解锁更高级别的新图纸吧！'}
                 </p>
               </section>
             )}
 
-            {/* Pattern Switcher */}
+            {/* Pattern Switcher with 4-Tier Tabs */}
             <section aria-label="挑选图纸" className="space-y-3">
-              <div className="flex items-center justify-between px-1">
+              <div className="flex flex-wrap items-center justify-between gap-2 px-1">
                 <h3 className="text-base font-semibold text-ink">全部图纸</h3>
                 <span className="text-xs text-ink-muted">
-                  已完成 {galleryCount} / {state.patterns.length}
+                  累计积分 {effectiveEarnedPoints} · 已完成 {galleryCount} / {state.patterns.length}
                 </span>
               </div>
 
+              {hasTiers ? (
+                <div className="flex flex-wrap gap-2">
+                  {tierList.map((tierItem) => {
+                    const isCurrent = selectedTier === tierItem.tier;
+                    const sizeTag =
+                      tierItem.tier === 3 ? '30×30' : tierItem.tier === 4 ? '50×50' : '';
+                    return (
+                      <button
+                        key={tierItem.tier}
+                        type="button"
+                        aria-pressed={isCurrent}
+                        onClick={() => {
+                          setSelectedTier(tierItem.tier);
+                          setLockNotice(null);
+                        }}
+                        className={`inline-flex min-h-[44px] items-center gap-1.5 rounded-full border px-3.5 text-xs font-medium transition ${
+                          isCurrent
+                            ? 'border-mint-deep bg-mint/80 font-semibold text-ink shadow-xs'
+                            : tierItem.unlocked
+                              ? 'border-line bg-paper text-ink hover:bg-cream'
+                              : 'border-line bg-cream/70 text-ink-muted hover:bg-cream'
+                        }`}
+                      >
+                        {!tierItem.unlocked ? <Lock className="h-3.5 w-3.5 shrink-0" /> : null}
+                        <span>
+                          {tierItem.label}
+                          {sizeTag ? ` ${sizeTag}` : ''} ({tierItem.totalCount})
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : null}
+
+              {activeTierSummary && !activeTierSummary.unlocked ? (
+                <div className="paper-card space-y-2 border-amber-soft-deep/45 bg-amber-soft/20 px-4 py-3 text-xs text-ink">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 font-semibold">
+                      <Lock className="h-3.5 w-3.5 text-amber-soft-deep" />
+                      <span>
+                        {activeTierSummary.label}：当前累计 {effectiveEarnedPoints} 分，再赚{' '}
+                        {activeTierSummary.remainingPoints} 分解锁（门槛{' '}
+                        {activeTierSummary.unlockPoints} 分）
+                      </span>
+                    </span>
+                    <span className="tabular-nums text-ink-muted">
+                      {Math.min(100, Math.round((effectiveEarnedPoints / Math.max(1, activeTierSummary.unlockPoints)) * 100))}%
+                    </span>
+                  </div>
+                  <div className="h-2 w-full overflow-hidden rounded-full bg-cream-deep">
+                    <div
+                      className="h-full rounded-full bg-amber-soft-deep transition-all duration-300"
+                      style={{
+                        width: `${Math.min(100, Math.round((effectiveEarnedPoints / Math.max(1, activeTierSummary.unlockPoints)) * 100))}%`,
+                      }}
+                    />
+                  </div>
+                </div>
+              ) : null}
+
+              {lockNotice ? (
+                <p
+                  role="status"
+                  className="rounded-2xl border border-amber-soft-deep/50 bg-amber-soft/30 px-4 py-2.5 text-xs text-ink"
+                >
+                  {lockNotice}
+                </p>
+              ) : null}
+
               <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-                {state.patterns.map((pattern) => {
+                {visiblePatterns.map((pattern) => {
                   const prog = progressByPatternId.get(pattern.id);
                   const placed = prog?.placedCells ?? [];
                   const isCompleted = Boolean(prog?.completedAt);
                   const isActive = state.activePatternId === pattern.id;
+                  const isLocked = pattern.unlocked === false;
 
                   return (
                     <button
                       key={pattern.id}
                       type="button"
                       disabled={switchingPatternId === pattern.id}
-                      aria-label={isCompleted ? `查看作品 ${pattern.title}` : `选择图纸 ${pattern.title}`}
-                      onClick={() => void handleSelectPattern(pattern)}
-                      className={`paper-card flex flex-col items-center gap-2 p-3 text-center transition ${
-                        isActive
-                          ? 'border-mint-deep bg-mint/25 ring-2 ring-mint-deep/45'
+                      aria-label={
+                        isLocked
+                          ? `未解锁图纸 ${pattern.title}`
                           : isCompleted
-                            ? 'border-line bg-cream/65 hover:bg-lavender/20'
-                            : 'hover:border-blush-deep hover:bg-blush/15'
+                            ? `查看作品 ${pattern.title}`
+                            : `选择图纸 ${pattern.title}`
+                      }
+                      onClick={() => void handleSelectPattern(pattern)}
+                      className={`paper-card relative flex flex-col items-center gap-2 p-3 text-center transition ${
+                        isLocked
+                          ? 'border-line bg-cream/55 opacity-75 hover:opacity-90'
+                          : isActive
+                            ? 'border-mint-deep bg-mint/25 ring-2 ring-mint-deep/45'
+                            : isCompleted
+                              ? 'border-line bg-cream/65 hover:bg-lavender/20'
+                              : 'hover:border-blush-deep hover:bg-blush/15'
                       }`}
                     >
+                      {isLocked ? (
+                        <span className="absolute top-2 right-2 inline-flex h-6 w-6 items-center justify-center rounded-full bg-cream-deep text-ink-muted">
+                          <Lock className="h-3.5 w-3.5" />
+                        </span>
+                      ) : null}
                       <div className="flex h-20 w-20 items-center justify-center rounded-2xl border border-line bg-cream-deep/55 p-2">
                         <PatternMiniPreview
                           pattern={pattern}
@@ -520,18 +746,22 @@ export function BeadCanvasPage() {
                       <span className="text-sm font-semibold text-ink">{pattern.title}</span>
                       <span
                         className={`rounded-full px-2.5 py-0.5 text-xs tabular-nums ${
-                          isCompleted
-                            ? 'bg-mint/80 font-medium text-ink'
-                            : isActive
-                              ? 'bg-lavender/70 font-medium text-ink'
-                              : 'bg-cream-deep text-ink-muted'
+                          isLocked
+                            ? 'bg-amber-soft/50 font-medium text-ink-muted'
+                            : isCompleted
+                              ? 'bg-mint/80 font-medium text-ink'
+                              : isActive
+                                ? 'bg-lavender/70 font-medium text-ink'
+                                : 'bg-cream-deep text-ink-muted'
                         }`}
                       >
-                        {isCompleted
-                          ? '已完成'
-                          : isActive
-                            ? `拼图中 ${placed.length}/${pattern.totalCells}`
-                            : `${placed.length}/${pattern.totalCells}`}
+                        {isLocked
+                          ? `${pattern.unlockPoints ?? 0} 分解锁`
+                          : isCompleted
+                            ? '已完成'
+                            : isActive
+                              ? `拼图中 ${placed.length}/${pattern.totalCells}`
+                              : `${placed.length}/${pattern.totalCells}`}
                       </span>
                     </button>
                   );
